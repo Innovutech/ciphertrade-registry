@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "chainId": 2632500,
+  "families": [
+    {
+      "familyId": "cipherdex-protocol-transparent-lp",
+      "protocol": "cipherdex",
+      "assetKind": "liquidity-position",
+      "privacyMode": "public",
+      "detector": "cipherdex-protocol-lp-v1",
+      "parentFactoryAddress": "0x418df4557ffc1d8f568b3583936a6cfaec543a91",
+      "issuedTokenFactoryAddress": "0x1ecda18bf6287f0fcb75910169d81765e11f08d3",
+      "issuerMode": "parent",
+      "protocolVersion": 1,
+      "privacyModeCode": 3,
+      "presentation": {
+        "groupLabel": "Liquidity positions",
+        "badgeLabel": "Liquidity position"
+      },
+      "actions": {
+        "swap": "blocked",
+        "crossChain": "blocked",
+        "privacyPortal": "blocked",
+        "chatTip": "blocked",
+        "transfer": "confirm"
+      }
+    }
+  ]
+}

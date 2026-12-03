@@ -220,6 +220,22 @@ test('token family policy closes detector, actions and deployment schemas', () =
   assert.throws(() => validateTokenFamiliesPayload({ version: 2, chainId: 1, families: [] }, 10), /identity/);
 });
 
+test('Mode 3 token family requires the public protocol-v1 parent issuer tuple', () => {
+  const check = (overrides: Partial<TokenFamily>) => validateTokenFamiliesPayload({
+    chainId: 2632500, version: 3, families: [{ ...family(), familyId: 'cipherdex-protocol-transparent-lp', privacyModeCode: 3, ...overrides }],
+  }, 2632500);
+  check({});
+  for (const overrides of [
+    { detector: 'cipherdex-lp-v1' }, { privacyMode: 'private' }, { issuerMode: 'factory' }, { protocolVersion: 2 },
+    { familyId: 'cipherdex-protocol-transparent-private-lp' },
+  ] as const) assert.throws(() => check(overrides), /privacy mode/);
+  for (const code of [-1, 2.5, 4]) assert.throws(() => check({ privacyModeCode: code }));
+  for (const code of [0, 1, 2]) {
+    check({ familyId: family().familyId, privacyModeCode: code, privacyMode: code === 0 ? 'public' : 'private' });
+    assert.throws(() => check({ familyId: family().familyId, privacyModeCode: code, privacyMode: code === 0 ? 'private' : 'public' }), /privacy mode/);
+  }
+});
+
 test('trusted NFT catalogs identify bounded canonical uint256 token ids and contracts', () => {
   validateTrustedNftsPayload({ chainId: 1, nfts: [{ contractAddress: address(1), tokenId: '0' }, { contractAddress: address(1), tokenId: ethers.MaxUint256.toString() }] });
   for (const tokenId of ['', '01', '-1', '0x1', '1.1', 1, (ethers.MaxUint256 + 1n).toString()]) {
@@ -259,10 +275,20 @@ test('domain publication uses exact and wildcard-plus-apex host patterns, never 
   assert.throws(() => validateDomainPayload({ patterns: [], origins: [] }), /format/);
 });
 
-test('every signed network gets all four scopes, including authoritative empty records', async () => {
+test('every signed network gets both independent family scopes, including authoritative empty records', async () => {
   const records = await imports();
   const chains = records.find(row => row.scope === 'chains')!.payload as PublicNetworkPayload;
-  assert.equal(records.length, Object.keys(chains).length * NETWORK_CHAIN_SCOPES.length + 3);
+  assert.equal(records.length, Object.keys(chains).length * (NETWORK_CHAIN_SCOPES.length + 1) + 3);
+  const legacy = records.find(row => row.scope === 'token-families:2632500')!;
+  const upgraded = records.find(row => row.scope === 'token-families:2632500:v2')!;
+  assert.deepEqual(legacy.payload, await readCatalog('token_families.2632500.json'));
+  assert.equal((upgraded.payload as { families: TokenFamily[] }).families.at(-1)?.privacyModeCode, 3);
+  assert.throws(() => validateNetworkConfigurationPayload(legacy.scope, upgraded.payload));
+  assert.throws(() => validateNetworkConfigurationPayload('token-families:1:v2', upgraded.payload), /identity/);
+  assert.throws(() => validateConfigurationPublication(records.filter(row => row !== upgraded)), /Incomplete/);
+  assert.throws(() => validateConfigurationPublication(records.map(row => row === upgraded ?
+    { ...row, payload: { ...(row.payload as object), families: [] } } : row)), /Inconsistent/);
+  validateConfigurationPublication(records.filter(row => !row.scope.endsWith(':v2')));
   assert.deepEqual(chains, await readCatalog('public-chains.json'));
   assert.deepEqual(records.find(row => row.scope === 'domains')!.payload, await readCatalog('domains.json'));
   const routes = await fs.readFile(path.join(catalog, 'coti_bridge.routes.json'), 'utf8')
@@ -275,6 +301,20 @@ test('every signed network gets all four scopes, including authoritative empty r
     validateNetworkConfigurationPayload(row.scope, row.payload);
   }
   assert.ok(Object.values(chains).every(chain => !Object.hasOwn(chain, 'swapRoutes') && !Object.hasOwn(chain, 'supportsSwap')));
+});
+
+test('opaque or unsupported v2 records cannot enter a configuration signing batch', async () => {
+  const rows = await imports();
+  const scope = 'token-families:2632500:v2';
+  const original = rows.find(row => row.scope === scope)!;
+  const payload = original.payload as { chainId: number; version: number; families: TokenFamily[] };
+  for (const candidate of [
+    { ...original, payload: { ...payload, families: [...payload.families, { familyId: 'future-family' }] } },
+    { ...original, scope: 'token-families:2632500:v3' },
+  ]) {
+    const p = prepared(rows.map(row => row === original ? candidate : row));
+    assert.throws(() => signPublication(p, preparedDigest(p), trust(), roots, keys, ['networks']), /format|family|network scope/i);
+  }
 });
 
 test('missing, duplicate, unsupported-chain or unapproved extra configuration is incomplete', () => {
@@ -473,6 +513,7 @@ test('valid catalog changes need no provider, contract, membership or list-conte
           { kind: 'networks', scope: `tokens:${chainId}`, payload: tokens },
           { kind: 'networks', scope: `privacy-bridges:${chainId}`, payload: { chainId, bridges } },
           { kind: 'networks', scope: `token-families:${chainId}`, payload: families },
+          { kind: 'networks', scope: `token-families:${chainId}:v2`, payload: families },
           { kind: 'networks', scope: `trusted-nfts:${chainId}`, payload: { chainId, nfts } },
         );
       }

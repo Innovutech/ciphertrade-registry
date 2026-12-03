@@ -33,6 +33,25 @@ in chain configuration or bundled network files. Publish updated API/schema supp
 before introducing these scopes. Existing review, signature expiry, monotonic
 publication versions, and content-preserving renewal apply unchanged.
 
+### COTI Mode 3 LP rollout
+
+Keep `token_families.<chainId>.json` compatible with installed wallets (modes
+0-2). Preparation adds reviewed `token_families.v2-additions.<chainId>.json`
+entries only to `token-families:<chainId>:v2`. Both network records are signed
+independently in the same publication, including empty records on other chains.
+The COTI v2 scope identifies the Mode 3 LP as a public ERC-20. Legacy bundled
+fallbacks still use only the legacy scope.
+
+Deploy dual-scope support to full-publication readers before approving the new
+catalog. The existing CipherTools COTI subset reader selects network scopes
+ending in `:2632500`, so it ignores `:2632500:v2` and keeps validating legacy.
+An indexer that needs v2 policy must explicitly select and verify the exact new
+scope; discovering Mode 3 holdings is a separate classifier capability.
+Wallet API clients opt in with `tokenFamilyVersion=2` on GET `/tokens/metadata`,
+`/wallet/tokens` (including cursor pages), and `/search`. The response marker
+sits beside the original signed `tokenFamilyConfig` body, nested under
+`tokens.metadata` for search. Do not infer the scope from the catalog revision.
+
 ## Development
 
 Requires Node.js 24 or later.
