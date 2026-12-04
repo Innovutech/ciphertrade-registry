@@ -239,6 +239,22 @@ export function signPublication(prepared: PreparedPublication, approvedDigest: s
 }
 
 export function assertConfigurationHeaderBudget(records: readonly SignedRecord[], trust: SignedTrust): void {
+  const networks = new Map(records.filter(row => row.statement.kind === 'networks').map(row => [row.statement.scope, row]));
+  const trustBytes = encodeMetadataHeader(trust).length;
+  for (const [scope, row] of networks) {
+    if (!scope.startsWith('token-families:')) continue;
+    const catalog = networks.get(`tokens:${scope.split(':')[1]}`);
+    const evidence = [row, catalog].map(record => {
+      if (!record) throw new Error('Missing matching token catalog');
+      return { statement: record.statement, signature: record.signature };
+    });
+    if (trustBytes + encodeMetadataHeader(evidence).length > MAX_HEADER_BYTES) throw new Error('Token catalogs exceed response-header budget');
+    if (scope.endsWith(':v2')) {
+      const legacy = networks.get(scope.slice(0, -3))?.statement;
+      if (!legacy || legacy.keyId !== row.statement.keyId || legacy.sequence !== row.statement.sequence ||
+        legacy.issuedAt !== row.statement.issuedAt || legacy.expiresAt !== row.statement.expiresAt) throw new Error('Mismatched token family publication');
+    }
+  }
   const chains = records.find(row => row.statement.kind === 'networks' && row.statement.scope === 'chains');
   const domains = records.find(row => row.statement.kind === 'domains' && row.statement.scope === 'domains');
   if (chains && domains && encodeMetadataHeader(trust).length + encodeMetadataHeader([

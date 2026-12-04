@@ -371,6 +371,9 @@ export function networkConfigScope(prefix: NetworkChainScope, chainId: number): 
   positive(chainId);
   return `${prefix}:${chainId}`;
 }
+export function tokenFamilyScope(chainId: number, version: 1 | 2 = 1): string {
+  return networkConfigScope('token-families', chainId) + (version === 2 ? ':v2' : '');
+}
 export function validateTokenCatalogPayload(input: unknown, chainId?: number): asserts input is TokenCatalogPayload {
   const row = object(input);
   exact(row, ['chainId', 'defaults', 'verified', 'tokens']);
@@ -433,7 +436,7 @@ export function validatePrivacyBridgesPayload(input: unknown, chainId?: number):
     integer(bridge.sortOrder, Number.MAX_SAFE_INTEGER);
   }
 }
-export function validateTokenFamiliesPayload(input: unknown, chainId?: number): asserts input is TokenFamiliesPayload {
+export function validateTokenFamiliesPayload(input: unknown, chainId?: number, legacy = false): asserts input is TokenFamiliesPayload {
   const row = object(input);
   exact(row, ['version', 'chainId', 'families']); positive(row.version); chainIdentity(row, chainId); list(row.families, 256);
   const ids = new Set<string>(), registries = new Set<string>();
@@ -447,8 +450,12 @@ export function validateTokenFamiliesPayload(input: unknown, chainId?: number): 
       || !oneOf(family.privacyMode, ['public', 'private']) || !oneOf(family.detector, ['cipherdex-lp-v1', 'cipherdex-protocol-lp-v1'])
       || !oneOf(family.issuerMode, ['parent', 'factory'])) throw new Error('Invalid token family policy');
     address(family.parentFactoryAddress); address(family.issuedTokenFactoryAddress);
-    positive(family.protocolVersion); integer(family.privacyModeCode, 2);
-    if ((family.privacyMode === 'public') !== (family.privacyModeCode === 0)) throw new Error('Invalid token family privacy mode');
+    positive(family.protocolVersion); integer(family.privacyModeCode, legacy ? 2 : 3);
+    const transparent = family.privacyModeCode === 3;
+    if (!legacy && transparent !== (family.familyId === 'cipherdex-protocol-transparent-lp')
+      || transparent && (row.chainId !== 2632500 || family.detector !== 'cipherdex-protocol-lp-v1'
+        || family.issuerMode !== 'parent' || family.protocolVersion !== 1)
+      || (family.privacyMode === 'public') !== (family.privacyModeCode === 0 || transparent)) throw new Error('Invalid token family privacy mode');
     unique(registries, `${family.issuedTokenFactoryAddress.toLowerCase()}:${family.privacyModeCode}`);
     const presentation = object(family.presentation);
     exact(presentation, ['groupLabel', 'badgeLabel']); text(presentation.groupLabel, 128); text(presentation.badgeLabel, 128);
@@ -504,13 +511,16 @@ export function validateDomainPayload(input: unknown): asserts input is DomainPa
 export function validateNetworkConfigurationPayload(scope: string, input: unknown): asserts input is NetworkConfigurationPayload {
   if (scope === 'chains') return validatePublicNetworkPayload(input);
   if (scope === 'coti-bridge-routes') return validateCotiBridgeRoutesPayload(input);
+  const familyV2 = /^token-families:([1-9][0-9]*):v2$/.exec(scope);
+  if (familyV2) return validateTokenFamiliesPayload(input, Number(familyV2[1]));
   const match = /^(tokens|privacy-bridges|token-families|trusted-nfts):([1-9][0-9]*)$/.exec(scope);
   if (!match) throw new Error('Invalid network scope');
   const chainId = Number(match[2]); positive(chainId);
   switch (match[1]) {
     case 'tokens': return validateTokenCatalogPayload(input, chainId);
     case 'privacy-bridges': return validatePrivacyBridgesPayload(input, chainId);
-    case 'token-families': return validateTokenFamiliesPayload(input, chainId);
+    case 'token-families':
+      return validateTokenFamiliesPayload(input, chainId, true);
     case 'trusted-nfts': return validateTrustedNftsPayload(input, chainId);
   }
 }
@@ -534,6 +544,18 @@ export function validateConfigurationPublication(records: readonly { kind: Metad
   validatePublicNetworkPayload(chains);
   const required = new Set(['networks:chains', 'domains:domains', 'networks:coti-bridge-routes']);
   for (const chainId of Object.keys(chains).map(Number)) for (const prefix of NETWORK_CHAIN_SCOPES) required.add(`networks:${networkConfigScope(prefix, chainId)}`);
+  // Legacy-only snapshots remain installable. A dual-scope snapshot must cover every chain.
+  if ([...configuration.keys()].some(id => id.endsWith(':v2'))) {
+    for (const id of Object.keys(chains)) {
+      const legacy = configuration.get(`networks:${tokenFamilyScope(Number(id))}`) as TokenFamiliesPayload | undefined;
+      const v2Key = `networks:${tokenFamilyScope(Number(id), 2)}`;
+      required.add(v2Key);
+      const v2 = configuration.get(v2Key) as TokenFamiliesPayload | undefined;
+      if (legacy && v2 && canonicalMetadata(legacy.families) !== canonicalMetadata(v2.families.filter(row => row.privacyModeCode !== 3))) {
+        throw new Error('Inconsistent token family scopes');
+      }
+    }
+  }
   if (required.size !== configuration.size || [...required].some(id => !configuration.has(id))) throw new Error('Incomplete or unsupported configuration publication');
   const coti = configuration.get('networks:coti-bridge-routes') as CotiBridgeRoutesPayload;
   if (coti.routes.some(route => !Object.hasOwn(chains, route.sourceChainId) || !Object.hasOwn(chains, route.destinationChainId))) throw new Error('COTI route uses an unsupported chain');
@@ -568,8 +590,11 @@ export class MetadataVerifier {
   private readonly signatureProofs = new WeakMap<object, SignatureProof>();
   private readonly restoredTrustPayloads = new WeakSet<object>();
   private readonly crypto?: MetadataCrypto;
+  private readonly allowOpaqueFamilyEntriesV2: boolean;
 
-  constructor(roots: readonly RootKey[], checkpoint: Checkpoint | null = null, crypto?: MetadataCrypto) {
+  constructor(roots: readonly RootKey[], checkpoint: Checkpoint | null = null, crypto?: MetadataCrypto,
+    allowOpaqueFamilyEntriesV2 = false) {
+    this.allowOpaqueFamilyEntriesV2 = allowOpaqueFamilyEntriesV2;
     this.crypto = crypto;
     this.roots = freezeMetadata(JSON.parse(canonicalMetadata(roots)) as RootKey[]);
     this.checkpoint = checkpoint;
@@ -578,6 +603,24 @@ export class MetadataVerifier {
   get trustHash(): string { return this.trust ? metadataDigest(this.trust) : metadataDigest(this.roots); }
   get currentTrust(): SignedTrust | null { return this.trust; }
   get trustCheckpoint(): Checkpoint | null { return this.checkpoint; }
+
+  private validateRecordPayload(kind: MetadataKind, scope: string, input: unknown): void {
+    const match = this.allowOpaqueFamilyEntriesV2 && kind === 'networks' && /^token-families:([1-9][0-9]*):v2$/.exec(scope);
+    if (!match) return validateMetadataPayload(kind, scope, input);
+    // Authenticate the original, bounded JSON including opaque entries. Policy projection happens after verification.
+    const row = object(input);
+    exact(row, ['version', 'chainId', 'families']); positive(row.version); chainIdentity(row, Number(match[1])); list(row.families, 256);
+    const ids = new Set<string>(), registries = new Set<string>();
+    for (const entry of row.families) {
+      const family = object(entry);
+      text(family.familyId, 128);
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(family.familyId)) throw new Error('Invalid token family id');
+      unique(ids, family.familyId);
+      if (typeof family.issuedTokenFactoryAddress === 'string' && Number.isSafeInteger(family.privacyModeCode)) {
+        unique(registries, `${family.issuedTokenFactoryAddress.toLowerCase()}:${family.privacyModeCode}`);
+      }
+    }
+  }
 
   isPrepared(record: SignedRecord): boolean {
     return this.trust !== null && this.authenticatedRecords.get(record) === this.trust;
@@ -613,7 +656,7 @@ export class MetadataVerifier {
     const record = freezeMetadata(JSON.parse(canonicalMetadata(receipt.record)) as SignedRecord<T>);
     exact(object(record), ['payload', 'statement', 'signature']);
     const key = this.validateStatement(record.statement, kind, scope, now);
-    validateMetadataPayload(kind, scope, record.payload);
+    this.validateRecordPayload(kind, scope, record.payload);
     if (key.publicKey !== receipt.publicKey || !HASH.test(receipt.statementDigest)
       || !HASH.test(record.statement.digest) || !/^0x[0-9a-fA-F]{128}$/.test(record.signature)) throw new Error('Invalid record receipt');
     frozenDigests.set(record.statement, receipt.statementDigest);
@@ -654,7 +697,7 @@ export class MetadataVerifier {
     const evidence = freezeMetadata(JSON.parse(canonicalMetadata({ statement: input.statement, signature: input.signature })) as Evidence);
     const trust = this.trust;
     const key = this.assertRecordAuthority(evidence.statement, kind, scope, Date.now());
-    validateMetadataPayload(kind, scope, payload);
+    this.validateRecordPayload(kind, scope, payload);
     if (payload && typeof payload === 'object') await prepareDigest(payload, this.crypto);
     await prepareDigest(evidence.statement, this.crypto);
     if (!this.memo.has(`${metadataDigest(evidence.statement)}:${evidence.signature}`)) {
@@ -720,7 +763,7 @@ export class MetadataVerifier {
     exact(envelope, ['statement', 'signature']);
     const statement = envelope.statement as Statement;
     const key = this.validateStatement(statement, kind, scope, now);
-    validateMetadataPayload(kind, scope, payload);
+    this.validateRecordPayload(kind, scope, payload);
     const digest = metadataDigest(payload);
     if (statement.digest !== digest) throw new Error('Metadata digest revoked, old or mismatched');
     const memoKey = `${metadataDigest(evidence.statement)}:${evidence.signature}`;

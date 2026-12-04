@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
-  canonicalMetadata, networkConfigScope, validateTokenCatalogPayload, validateConfigurationPublication,
+  canonicalMetadata, networkConfigScope, tokenFamilyScope, validateTokenFamiliesPayload, validateTokenCatalogPayload, validateConfigurationPublication,
   validatePublicNetworkPayload, validateDomainPayload, type TokenCatalogPayload, type CuratedToken,
 } from './protocol.ts';
 import type { Candidate } from './publisher.ts';
@@ -72,10 +72,15 @@ export async function importConfigurationSources(options: { curatedDirectory: st
     { kind: 'networks', scope: 'coti-bridge-routes', payload: await readCatalogJson(options.curatedDirectory, 'coti_bridge.routes.json', { version: 1, routes: [] }) },
   ];
   for (const chainId of chainIds) {
+    const families = await readCatalogJson(options.curatedDirectory, `token_families.${chainId}.json`, { version: 1, chainId, families: [] });
+    validateTokenFamiliesPayload(families, chainId, true);
+    const additions = await readCatalogJson(options.curatedDirectory, `token_families.v2-additions.${chainId}.json`, { version: families.version, chainId, families: [] });
+    validateTokenFamiliesPayload(additions, chainId);
     records.push(
       { kind: 'networks', scope: networkConfigScope('tokens', chainId), payload: applyClassificationRemovals(await readCuratedTokenCatalog(options.curatedDirectory, chainId), removals) },
       { kind: 'networks', scope: networkConfigScope('privacy-bridges', chainId), payload: { chainId, bridges: await readCatalogJson(options.curatedDirectory, `privacy_bridges.${chainId}.json`, []) } },
-      { kind: 'networks', scope: networkConfigScope('token-families', chainId), payload: await readCatalogJson(options.curatedDirectory, `token_families.${chainId}.json`, { version: 1, chainId, families: [] }) },
+      { kind: 'networks', scope: tokenFamilyScope(chainId), payload: families },
+      { kind: 'networks', scope: tokenFamilyScope(chainId, 2), payload: { chainId, version: Math.max(families.version, additions.version), families: [...families.families, ...additions.families] } },
       { kind: 'networks', scope: networkConfigScope('trusted-nfts', chainId), payload: { chainId, nfts: await readCatalogJson(options.curatedDirectory, `trusted_nfts.${chainId}.json`, []) } },
     );
   }
