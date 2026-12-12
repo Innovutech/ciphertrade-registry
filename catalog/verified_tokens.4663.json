@@ -1,0 +1,11 @@
+[
+  {
+    "tokenAddress": "0x9A03A89F4D5755E64488C0d0aaEeD13105500c1D",
+    "private": false,
+    "tokenSymbol": "mPnut",
+    "tokenName": "MFT - Pnut",
+    "logoUrl": "https://migrate.fun/migrate-token-logo.png",
+    "decimals": 9,
+    "verification": "community"
+  }
+]

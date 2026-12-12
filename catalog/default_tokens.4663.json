@@ -1,0 +1,64 @@
+[
+  {
+    "tokenAddress": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+    "tokenSymbol": "WETH",
+    "tokenName": "WETH",
+    "cgCoinId": "ethereum",
+    "logoUrl": "https://assets.coingecko.com/coins/images/279/large/ethereum.png?1696501628",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+    "tokenSymbol": "USDG",
+    "tokenName": "Global Dollar",
+    "cgCoinId": "global-dollar",
+    "logoUrl": "https://coin-images.coingecko.com/coins/images/51281/large/GDN_USDG_Token_200x200.png?1730484111",
+    "decimals": 6,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x4a0E65A3EcceC6dBe60AE065F2e7bb85Fae35eEa",
+    "tokenSymbol": "SPCX",
+    "tokenName": "Space Exploration Technologies Corp. Class A Common Stock \u2022 Robinhood Token",
+    "logoUrl": "https://cdn.robinhood.com/ncw_assets/logos/0x4a0e65a3eccec6dbe60ae065f2e7bb85fae35eea.png",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x80e0e24718dbFcad49ECAA6F1e6C89A190586cA8",
+    "tokenSymbol": "USDC",
+    "tokenName": "Bridged USD Coin (Ethereum)",
+    "cgCoinId": "usd-coin",
+    "logoUrl": "https://assets.coingecko.com/coins/images/6319/large/USDC.png?1769615602",
+    "decimals": 6,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0xE246BC49b0598d7Cd9f0eAD48B885034f1254380",
+    "tokenSymbol": "USDT",
+    "tokenName": "Bridged Tether USD (Ethereum)",
+    "cgCoinId": "tether",
+    "logoUrl": "https://assets.coingecko.com/coins/images/325/large/Tether.png?1696501661",
+    "decimals": 6,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x6bac06600D220Ac5Ac281AD1f504D2Cf0F90F6e6",
+    "tokenSymbol": "WBTC",
+    "tokenName": "Bridged Wrapped BTC (Ethereum)",
+    "cgCoinId": "wrapped-bitcoin",
+    "logoUrl": "https://assets.coingecko.com/coins/images/7598/large/WBTCLOGO.png",
+    "decimals": 8,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0xA25B2aB5E74227445177479216626cCfFc42019A",
+    "private": false,
+    "tokenSymbol": "PNUT",
+    "tokenName": "Peanut the SquirreL",
+    "logoUrl": "https://ipfs.filebase.io/ipfs/QmbKgBCCAvMLCjFrV3Naq5Y8qwDdiys5JEJMpo6Jf8DumS",
+    "decimals": 18,
+    "verification": "community"
+  }
+]

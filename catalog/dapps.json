@@ -50,6 +50,13 @@
       "verified": true
     },
     {
+      "host": "migrate.fun",
+      "name": "Migrate.fun",
+      "canonicalUrl": "https://migrate.fun/",
+      "logoUrl": "https://migrate.fun/favicon.png",
+      "verified": true
+    },
+    {
       "host": "ciphertools.io",
       "name": "CipherTools",
       "canonicalUrl": "https://ciphertools.io/",

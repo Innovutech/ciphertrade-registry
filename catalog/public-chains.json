@@ -106,6 +106,29 @@
       "memoGcAddress": null
     }
   },
+  "4663": {
+    "name": "Robinhood Chain",
+    "isTestnet": false,
+    "explorerTxUrl": "https://robinhoodchain.blockscout.com/tx/{hash}",
+    "blockscoutUrl": "https://robinhoodchain.blockscout.com",
+    "nativeSymbol": "ETH",
+    "rpcUrl": "https://rpc.mainnet.chain.robinhood.com",
+    "rpcWsUrl": null,
+    "chainLogoUrl": "https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/robinhoodchain/info/logo.png",
+    "logoUrl": "https://assets.coingecko.com/coins/images/279/large/ethereum.png",
+    "cgCoinId": "ethereum",
+    "cgChainId": "robinhood",
+    "cgTerminalChainId": "robinhood",
+    "twChainId": "robinhoodchain",
+    "feeModel": "eip1559",
+    "supportsPrivacy": false,
+    "displayOrder": 12,
+    "appContracts": {
+      "chatGCAddress": null,
+      "cipherDataGcAddress": null,
+      "memoGcAddress": null
+    }
+  },
   "8453": {
     "name": "Base",
     "isTestnet": false,
