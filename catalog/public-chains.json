@@ -107,7 +107,7 @@
     }
   },
   "4663": {
-    "name": "Robinhood Chain",
+    "name": "Robinhood",
     "isTestnet": false,
     "explorerTxUrl": "https://robinhoodchain.blockscout.com/tx/{hash}",
     "blockscoutUrl": "https://robinhoodchain.blockscout.com",
