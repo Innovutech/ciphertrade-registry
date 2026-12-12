@@ -110,7 +110,6 @@
     "name": "Robinhood",
     "isTestnet": false,
     "explorerTxUrl": "https://robinhoodchain.blockscout.com/tx/{hash}",
-    "blockscoutUrl": "https://robinhoodchain.blockscout.com",
     "nativeSymbol": "ETH",
     "rpcUrl": "https://rpc.mainnet.chain.robinhood.com",
     "rpcWsUrl": null,
