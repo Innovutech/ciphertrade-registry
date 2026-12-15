@@ -5,8 +5,11 @@ import { resolveDescriptorIncludes } from './descriptorIncludes.ts';
 import { isPositionPolicyScope, positionPolicyScope, validatePositionPolicyDescriptor } from './positionPolicyDescriptors.ts';
 import { readCuratedTokenCatalog, readClassificationRemovals } from './configuration.ts';
 import { recordExpiry } from './publicationValidity.ts';
+import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import {
   canonicalMetadata, metadataDigest, signatureDigest, tokenIdentity, tokenScope, descriptorScope,
+  SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
+  isSolanaScope, solanaTokenScope, validateMetadataPayload, type SolanaTokenPublication, type Evidence,
   validateConfigurationPublication, MetadataVerifier, encodeMetadataHeader, MAX_HEADER_BYTES, type MetadataKind, type SignedRecord, type SignedTrust, type RootKey, type TokenPublication,
 } from './protocol.ts';
 
@@ -40,15 +43,57 @@ function validatedLogoUrl(value: unknown): string | undefined {
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid token logo URL');
   return value;
 }
-async function logo(directory: string, relative: string, baseUrl: string): Promise<{ logoUrl?: string }> {
+async function logo(directory: string, relative: string, baseUrl: string, checkDimensions = false): Promise<{ logoUrl?: string }> {
   try {
     const filename = path.join(directory, relative);
     const stat = await fs.lstat(filename);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256 * 1024) return {};
     const bytes = await fs.readFile(filename);
     if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return {};
+    if (checkDimensions && (bytes.length < 24 || bytes.subarray(12, 16).toString() !== 'IHDR'
+      || bytes.readUInt32BE(16) < 1 || bytes.readUInt32BE(16) > 1024 || bytes.readUInt32BE(20) < 1 || bytes.readUInt32BE(20) > 1024)) return {};
     return { logoUrl: `${baseUrl}/${relative.split(path.sep).map(encodeURIComponent).join('/')}` };
   } catch { return {}; }
+}
+
+export async function importSolanaSources(options: Pick<ImportOptions, 'trustWalletDirectory' | 'revisions'>): Promise<Candidate[]> {
+  const root = options.trustWalletDirectory;
+  const revision = options.revisions.trustWallet;
+  if (!root || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) throw new Error('Solana requires a pinned Trust Wallet source');
+  let directory = root;
+  for (const segment of ['blockchains', 'solana', 'assets']) {
+    directory = path.join(directory, segment);
+    if (!(await fs.lstat(directory)).isDirectory()) throw new Error('Invalid Solana asset directory');
+  }
+  const records: Candidate[] = [
+    { kind: 'networks', scope: SOLANA_DEVNET_SCOPE, payload: SOLANA_DEVNET },
+    { kind: 'networks', scope: SOLANA_DEVNET_ASSETS_SCOPE, payload: SOLANA_DEVNET_ASSETS },
+  ];
+  const assets = await fs.readdir(directory, { withFileTypes: true });
+  if (assets.length > MAX_PUBLICATION_RECORDS) throw new Error('Solana asset discovery limit exceeded');
+  for (const asset of assets) {
+    if (!asset.isDirectory() || asset.isSymbolicLink()) continue;
+    const mint = asset.name;
+    try {
+      const scope = solanaTokenScope(mint);
+      const info = await readJson(path.join(directory, mint, 'info.json')) as Record<string, unknown>;
+      if (info.type !== 'SPL' || info.id !== mint || typeof info.status !== 'string' || !['active', 'spam', 'abandoned'].includes(info.status)) continue;
+      if (typeof info.symbol !== 'string' || typeof info.decimals !== 'number' || (info.name !== undefined && typeof info.name !== 'string')) continue;
+      const image = await logo(root, path.join('blockchains', 'solana', 'assets', mint, 'logo.png'),
+        `https://raw.githubusercontent.com/trustwallet/assets/${revision}`, true);
+      const payload: SolanaTokenPublication = {
+        network: 'mainnet', mint, symbol: info.symbol, decimals: info.decimals,
+        ...(typeof info.name === 'string' ? { name: info.name } : {}), ...image,
+        spam: info.status === 'spam', source: 'trustwallet', revision,
+      };
+      validateMetadataPayload('token', scope, payload);
+      records.push({ kind: 'token', scope, payload });
+    } catch (error) {
+      // Skip malformed or absent external metadata, but never hide a failed checkout read.
+      if (error instanceof Error && 'syscall' in error && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return records;
 }
 
 export async function importTokenSources(options: ImportOptions): Promise<Candidate[]> {
@@ -192,6 +237,7 @@ export async function importDescriptors(directory: string): Promise<Candidate[]>
 }
 
 export function preparedDigest(prepared: PreparedPublication): string {
+  assertFlatArtifact(prepared);
   // Catalogs can be large; bind a deterministic list of individually bounded records.
   const cache = new WeakMap<object, string>();
   const digest = (payload: unknown) => {
@@ -207,10 +253,17 @@ export function preparedDigest(prepared: PreparedPublication): string {
   })));
 }
 
+export function validatePublicationCandidates(records: readonly Candidate[]): void {
+  validateConfigurationPublication(records);
+  for (const row of records) {
+    validatePositionPolicyDescriptor(row);
+    if (isSolanaScope(row.scope)) validateMetadataPayload(row.kind, row.scope, row.payload);
+  }
+}
+
 export function signPublication(prepared: PreparedPublication, approvedDigest: string, trust: SignedTrust, roots: RootKey[], signingKeys: Record<string, string>, kinds?: readonly MetadataKind[]): { schema: 1; trust: SignedTrust; records: SignedRecord[] } {
   if (prepared.schema !== 1 || preparedDigest(prepared) !== approvedDigest) throw new Error('Prepared snapshot differs from approved digest');
-  validateConfigurationPublication(prepared.records);
-  prepared.records.forEach(validatePositionPolicyDescriptor);
+  validatePublicationCandidates(prepared.records);
   const verifier = new MetadataVerifier(roots);
   verifier.acceptTrust(trust);
   const trustHeaderBytes = encodeMetadataHeader(trust).length;
@@ -267,15 +320,40 @@ export function signTrust(payload: SignedTrust['payload'], rootId: string, priva
   return { rootId, payload, signature: new ethers.SigningKey(privateKey).sign(signatureDigest('trust', payload)).compactSerialized };
 }
 
+export function assertSolanaPublication(records: readonly Evidence[], solanaV1: readonly SignedRecord[]): void {
+  if (!solanaV1.length) return;
+  const scopes = new Set<string>();
+  const signer = ({ kind, keyId, sequence }: Evidence['statement']) => `${kind}:${sequence}:${keyId}`;
+  const anchors = new Set<string>();
+  for (const { statement } of records) {
+    if ((statement.kind === 'networks' && statement.scope === 'chains') || statement.kind === 'token') anchors.add(signer(statement));
+  }
+  for (const row of solanaV1) {
+    const { kind, scope } = row.statement;
+    if (!isSolanaScope(scope) || !Object.hasOwn(row, 'signature') || !Object.hasOwn(row, 'payload') || Object.keys(row).length !== 3) {
+      throw new Error('Expected inline Solana record');
+    }
+    if (scopes.has(scope)) throw new Error('Duplicate Solana scope');
+    scopes.add(scope);
+    if (!anchors.has(signer(row.statement))) throw new Error('Unmatched Solana signer or sequence');
+    validateMetadataPayload(kind, scope, row.payload);
+  }
+  // Historical verification checks individual proofs without requiring a complete modern configuration.
+  if (scopes.has(SOLANA_DEVNET_ASSETS_SCOPE) && !scopes.has(SOLANA_DEVNET_SCOPE)) throw new Error('Missing Solana Devnet network');
+}
+
 export function compactPublication(publication: { schema: 1; trust: SignedTrust; records: SignedRecord[] }) {
+  assertFlatArtifact(publication);
   publication.records.forEach(({ statement, payload }) => validatePositionPolicyDescriptor({ ...statement, payload }));
   validateConfigurationPublication(publication.records.map(row => ({ kind: row.statement.kind, scope: row.statement.scope, payload: row.payload })));
   assertConfigurationHeaderBudget(publication.records, publication.trust);
   const documents: Record<string, unknown> = Object.create(null);
-  const records = publication.records.map(record => {
+  const solanaV1 = publication.records.filter(record => isSolanaScope(record.statement.scope));
+  const records = publication.records.filter(record => !isSolanaScope(record.statement.scope)).map(record => {
     if (record.statement.kind !== 'descriptor') return record;
     documents[record.statement.digest] = record.payload;
     return { statement: record.statement, signature: record.signature, payloadRef: record.statement.digest };
   });
-  return { schema: 1 as const, trust: publication.trust, documents, records };
+  assertSolanaPublication(records, solanaV1);
+  return { schema: 1 as const, trust: publication.trust, documents, records, ...(solanaV1.length ? { solanaV1 } : {}) };
 }

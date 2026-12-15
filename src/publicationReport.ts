@@ -1,4 +1,6 @@
-import { canonicalMetadata, metadataDigest, MAX_RECORD_BYTES, type SignedRecord } from './protocol.ts';
+import { canonicalMetadata, metadataDigest, isSolanaScope, MAX_RECORD_BYTES, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS_SCOPE,
+  type SignedRecord, type SolanaDevnetCatalog } from './protocol.ts';
+import { assertFlatArtifact } from './publicationArtifacts.ts';
 import type { PreparedPublication } from './publisher.ts';
 
 export type ReviewContext = {
@@ -24,6 +26,8 @@ function fieldChanges(before: unknown, after: unknown, path = ''): FieldChange[]
 }
 
 export function publicationReport(prepared: PreparedPublication, previous?: { records: SignedRecord[] }, context: ReviewContext = {}) {
+  assertFlatArtifact(prepared);
+  if (previous) assertFlatArtifact(previous);
   const cache = new WeakMap<object, string>();
   const hash = (value: unknown) => {
     if (value && typeof value === 'object') {
@@ -118,6 +122,15 @@ export function publicationReport(prepared: PreparedPublication, previous?: { re
   const capacity = { largestDescriptorBytes: Math.max(0, ...descriptorSizes.values()), recordLimitBytes: MAX_RECORD_BYTES,
     uniqueDescriptorDocuments: descriptorSizes.size };
   const notes = [...(context.notes ?? [])];
+  const solana = prepared.records.filter(row => isSolanaScope(row.scope));
+  const priorSolana = previous?.records.filter(row => isSolanaScope(row.statement.scope)) ?? [];
+  if (solana.length || priorSolana.length) {
+    const missing = priorSolana.filter(({ statement }) => !afterRows.has(`${statement.kind}:${statement.scope}`));
+    const devnet = afterRows.has('networks:' + SOLANA_DEVNET_SCOPE) ? 'included' : 'absent';
+    const assets = afterRows.get('networks:' + SOLANA_DEVNET_ASSETS_SCOPE)?.payload as SolanaDevnetCatalog | undefined;
+    const tokens = solana.filter(row => row.kind === 'token').length;
+    notes.push(`Solana v1: devnet ${devnet}; mainnet tokens: ${tokens}; devnet assets: ${assets ? 'included' : 'absent'}; devnet tokens: ${assets?.tokens.length ?? 0}; removed records: ${missing.length}. Mainnet token metadata does not grant verification or default status.`);
+  }
   if (capacity.largestDescriptorBytes >= MAX_RECORD_BYTES * 0.9) notes.push(`Descriptor capacity: the largest canonical document uses ${capacity.largestDescriptorBytes} of ${MAX_RECORD_BYTES} bytes. Documents over this per-record limit are rejected; this is separate from total catalog capacity.`);
   return { firstPublication: !previous, sequence: prepared.sequence, sources, added, changed, removed, spamConflicts,
     recordCount: prepared.records.length, baseline, summary, changes, documents: [...documents.values()],
@@ -162,7 +175,7 @@ export function renderPublicationReview(report: PublicationReport, digest: strin
     const revision = source.url ? `[${source.revision.slice(0, 12)}](${source.url})` : escape(source.revision);
     lines.push(`| ${escape(source.name)} | ${source.previousRevision ? escape(source.previousRevision.slice(0, 12)) : 'Unavailable'} | ${revision} | ${source.compareUrl ? `[View changes](${source.compareUrl})` : source.previousRevision === source.revision ? 'Unchanged' : 'Previous revision unavailable'} |`);
   }
-  const details = [
+  const details: { label: string; fields: FieldChange[] }[] = [
     ...report.documents.map(document => ({ label: `${document.label} (${document.records.length} records; ${document.category})`, fields: document.fields })),
     ...report.changes.filter(change => change.kind !== 'descriptor').map(change => ({ label: change.id, fields: change.fields })),
     ...report.additions.filter(change => !change.afterRef).map(change => ({ label: `Added ${change.id}`, fields: [{ path: '/', after: change.after }] })),

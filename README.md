@@ -10,6 +10,33 @@ Signed public configuration, token metadata and ERC-7730 Clear Signing descripto
 Sources include CipherTrade's curated catalog, Trust Wallet assets and the ERC-7730 registry.
 External token metadata does not grant verified status.
 
+## Local Solana v1 preparation
+
+`node src/cli.ts prepare work/config.json work/prepared.json --solana-v1`
+opts in locally. The default and GitHub preparation paths remain unchanged.
+Use a Trust Wallet checkout matching the 40-character commit in
+`revisions.trustWallet`. The importer reads only SPL metadata with a matching
+case-sensitive mint under `blockchains/solana/assets/<mint>/info.json`.
+Accepted statuses are `active`, `abandoned` and `spam`; only the last sets
+`spam: true`. Optional PNG URLs are pinned to that commit and mint. No
+classification or mainnet RPC configuration is inferred.
+
+The same flag includes two `networks` records from the protocol:
+`solana:v1:devnet` (configuration) and `solana:v1:devnet:assets` (native SOL
+and the reviewed Devnet token list). The catalog uses the bootstrap artwork
+pin. Its mints, programs, decimals, default and verified flags come from the
+Devnet catalog, never from mainnet discovery or an artwork URL. Both records
+must match the signer and sequence of `networks:chains`.
+
+All Solana rows stay in the flat review and role-signing inputs. Only the
+final release separates them into inline `solanaV1` records. Mainnet tokens
+match a legacy token signer and sequence. The combined limits remain 100,000
+records and 64 MiB per artifact. Install compatible readers before introducing
+the catalog. Renewals preserve the authenticated snapshot, including older
+publications without assets. A later change review can remove individual
+mainnet mints, but cannot drop the entire mainnet token feed or either
+previously published Devnet scope. Assets require the Devnet configuration.
+
 ## dApp directory
 
 `catalog/dapps.json` is a separate curated directory. Preparation discovers PNG

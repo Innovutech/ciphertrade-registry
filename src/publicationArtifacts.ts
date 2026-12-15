@@ -1,9 +1,18 @@
 import { metadataDigest, type SignedRecord, type SignedTrust } from './protocol.ts';
 import type { PreparedPublication } from './publisher.ts';
 
+export const MAX_PUBLICATION_RECORDS = 100000;
+
+export function assertFlatArtifact(input: { records: unknown[] }) {
+  if (!Array.isArray(input.records) || input.records.length > MAX_PUBLICATION_RECORDS || Object.hasOwn(input, 'solanaV1')) {
+    throw new Error('Invalid publication artifact: expected a single bounded records list');
+  }
+}
+
 // Internal artifacts share descriptor documents just like the public release.
 // Approval and signatures still bind the original expanded payload at each scope.
 export function encodePrepared(prepared: PreparedPublication) {
+  assertFlatArtifact(prepared);
   const documents: Record<string, unknown> = Object.create(null);
   const hashes = new WeakMap<object, string>();
   const records = prepared.records.map(row => {
@@ -18,7 +27,8 @@ export function encodePrepared(prepared: PreparedPublication) {
 }
 
 function expand(input: any, signed: boolean) {
-  if (input?.schema !== 1 || !Array.isArray(input.records) || input.records.length > 100000) throw new Error('Invalid publication artifact');
+  if (input?.schema !== 1) throw new Error('Invalid publication artifact');
+  assertFlatArtifact(input);
   const documents = input.documents ?? {};
   if (!documents || typeof documents !== 'object' || Array.isArray(documents)) throw new Error('Invalid artifact documents');
   const verified = new Set<string>();
@@ -47,6 +57,7 @@ function expand(input: any, signed: boolean) {
 export function decodePrepared(input: unknown): PreparedPublication { return expand(input, false); }
 
 export function encodeSignedPart(part: { schema: 1; trust: SignedTrust; records: SignedRecord[] }) {
+  assertFlatArtifact(part);
   const documents: Record<string, unknown> = Object.create(null);
   const records = part.records.map(row => {
     if (row.statement.kind !== 'descriptor') return row;

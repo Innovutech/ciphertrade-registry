@@ -1,14 +1,21 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { importTokenSources, importDescriptors, importPositionPolicyDescriptors, preparedDigest, signPublication, compactPublication, type ImportOptions, type PreparedPublication } from './publisher.ts';
+import { parseArgs } from 'node:util';
+import { importTokenSources, importSolanaSources, importDescriptors, importPositionPolicyDescriptors, preparedDigest, signPublication, compactPublication, type ImportOptions, type PreparedPublication } from './publisher.ts';
 import type { MetadataKind, RootKey, SignedTrust } from './protocol.ts';
 import { importConfigurationSources } from './configuration.ts';
 import { validatePublicNetworkPayload } from './protocol.ts';
 import { importDappSources } from './dapps.ts';
 import { artifactJson, encodePrepared, decodePrepared, encodeSignedPart } from './publicationArtifacts.ts';
 
-const [command, configFile, output = 'work/prepared.json'] = process.argv.slice(2);
-if (!configFile || !['prepare', 'sign'].includes(command ?? '')) throw new Error('Usage: node src/cli.ts prepare|sign <config.json> [output.json]');
+const { values, positionals: [command, configFile, output = 'work/prepared.json', ...extra] } = parseArgs({
+  allowPositionals: true, options: { 'solana-v1': { type: 'boolean' } },
+});
+const solana = values['solana-v1'];
+if (!configFile || !['prepare', 'sign'].includes(command ?? '') || extra.length
+  || (solana && (command !== 'prepare' || process.env.GITHUB_ACTIONS === 'true'))) {
+  throw new Error('Usage: node src/cli.ts prepare|sign <config.json> [output.json] [--solana-v1 (local prepare only)]');
+}
 const config = JSON.parse(await fs.readFile(configFile, 'utf8')) as ImportOptions & {
   sequence: number; issuedAt: number; expiresAt: number;
   prepared?: string; approvedDigest?: string; trustFile?: string; rootsFile?: string;
@@ -19,6 +26,10 @@ if (command === 'prepare') {
   if (!config.networks || !config.domains) throw new Error('Preparation requires complete public configuration');
   validatePublicNetworkPayload(config.networks);
   const records = await importTokenSources({ ...config, chains: config.networks });
+  if (solana) {
+    const rows = await importSolanaSources(config);
+    for (const row of rows) records.push(row);
+  }
   const dapps = await importDappSources(config);
   records.push(...dapps.records);
   if (dapps.skipped.length) console.warn(JSON.stringify({ skippedDappAssets: dapps.skipped }));
