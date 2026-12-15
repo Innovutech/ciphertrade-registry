@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { MetadataVerifier, metadataDigest, isSolanaScope, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
+import { MetadataVerifier, metadataDigest, isSolanaScope, assertSolanaMainnetSection, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
 import { assertSolanaPublication, preparedDigest, validatePublicationCandidates, type Candidate, type PreparedPublication } from './publisher.ts';
 import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { isConfigurationHistory, verifyConfigurationHistory } from './configurationHistory.ts';
@@ -10,6 +10,7 @@ export type Publication = {
   schema: 1; trust: SignedTrust; documents?: Record<string, unknown>;
   records: (Evidence & { payload?: unknown; payloadRef?: string })[];
   solanaV1?: SignedRecord[];
+  solanaMainnetV1?: SignedRecord[];
 };
 export type VerifiedPublication = { trust: SignedTrust; records: SignedRecord[]; sequence: number; contentDigest: string };
 
@@ -21,14 +22,16 @@ export function catalogDigest(records: Candidate[]): string {
 export function verifyPrevious(input: Publication, roots: RootKey[], now = Date.now()): VerifiedPublication {
   if (input?.schema !== 1 || !Array.isArray(input.records) || !input.records.length
     || (Object.hasOwn(input, 'solanaV1') && !Array.isArray(input.solanaV1))
-    || input.records.length + (input.solanaV1?.length ?? 0) > MAX_PUBLICATION_RECORDS) throw new Error('Invalid previous publication');
+    || (Object.hasOwn(input, 'solanaMainnetV1') && !Array.isArray(input.solanaMainnetV1))
+    || input.records.length + (input.solanaV1?.length ?? 0) + (input.solanaMainnetV1?.length ?? 0) > MAX_PUBLICATION_RECORDS) throw new Error('Invalid previous publication');
   if (input.records.some(row => isSolanaScope(row.statement.scope))) throw new Error('Misplaced Solana record');
   assertSolanaPublication(input.records, input.solanaV1 ?? []);
+  if (input.solanaMainnetV1) assertSolanaMainnetSection(input.records, input.solanaMainnetV1);
   const verifier = new MetadataVerifier(roots);
   verifier.acceptTrust(input.trust, Math.min(now, input.trust.payload.issuedAt));
   const scopes = new Set<string>();
   const sequences = new Set<number>();
-  const records = input.records.concat(input.solanaV1 ?? []).map(row => {
+  const records = input.records.concat(input.solanaV1 ?? [], input.solanaMainnetV1 ?? []).map(row => {
     if (row.statement.issuedAt > now + 60000) throw new Error('Future publication');
     if (row.payloadRef && (row.payloadRef !== row.statement.digest || !input.documents || !Object.hasOwn(input.documents, row.payloadRef))) throw new Error('Invalid previous document reference');
     const payload = row.payloadRef ? input.documents![row.payloadRef] : row.payload;
@@ -78,11 +81,11 @@ export function finalizePublication(options: {
     if (!reviewed || !options.approvedDigest || preparedDigest(reviewed) !== options.approvedDigest) throw new Error('Reviewed snapshot changed');
     if (reviewed.baseDigest === undefined || reviewed.baseDigest !== (previous?.contentDigest ?? null)) throw new Error('Reviewed catalog base was superseded; review again');
     records = reviewed.records;
-    // Mainnet mints can change individually; each Devnet network scope is a separate feed.
+    // Mainnet mints can change individually; each network scope is a separate feed.
     const feed = ({ kind, scope }: Pick<Candidate, 'kind' | 'scope'>) => kind === 'networks' ? scope : kind;
     const feeds = new Set(records.filter(row => isSolanaScope(row.scope)).map(feed));
     if (previous?.records.some(({ statement }) => isSolanaScope(statement.scope) && !feeds.has(feed(statement)))) {
-      throw new Error('Missing previously published Solana coverage; prepare again with --solana-v1');
+      throw new Error('Missing previously published Solana coverage; preserve all previously prepared Solana sections');
     }
     if (positionPolicyWithdrawals(records, previous).length) throw new Error('Missing reviewed empty position policy descriptor');
     sources = reviewed.sources;

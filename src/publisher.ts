@@ -9,6 +9,8 @@ import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifa
 import {
   canonicalMetadata, metadataDigest, signatureDigest, tokenIdentity, tokenScope, descriptorScope,
   SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
+  SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
+  assertSolanaMainnetSection, isSolanaMainnetConfig,
   isSolanaScope, solanaTokenScope, validateMetadataPayload, type SolanaTokenPublication, type Evidence,
   validateConfigurationPublication, MetadataVerifier, encodeMetadataHeader, MAX_HEADER_BYTES, type MetadataKind, type SignedRecord, type SignedTrust, type RootKey, type TokenPublication,
 } from './protocol.ts';
@@ -56,7 +58,7 @@ async function logo(directory: string, relative: string, baseUrl: string, checkD
   } catch { return {}; }
 }
 
-export async function importSolanaSources(options: Pick<ImportOptions, 'trustWalletDirectory' | 'revisions'>): Promise<Candidate[]> {
+export async function importSolanaSources(options: Pick<ImportOptions, 'trustWalletDirectory' | 'revisions'>, includeMainnet = false): Promise<Candidate[]> {
   const root = options.trustWalletDirectory;
   const revision = options.revisions.trustWallet;
   if (!root || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) throw new Error('Solana requires a pinned Trust Wallet source');
@@ -69,6 +71,12 @@ export async function importSolanaSources(options: Pick<ImportOptions, 'trustWal
     { kind: 'networks', scope: SOLANA_DEVNET_SCOPE, payload: SOLANA_DEVNET },
     { kind: 'networks', scope: SOLANA_DEVNET_ASSETS_SCOPE, payload: SOLANA_DEVNET_ASSETS },
   ];
+  if (includeMainnet) {
+    records.push(
+      { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
+      { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+    );
+  }
   const assets = await fs.readdir(directory, { withFileTypes: true });
   if (assets.length > MAX_PUBLICATION_RECORDS) throw new Error('Solana asset discovery limit exceeded');
   for (const asset of assets) {
@@ -330,7 +338,7 @@ export function assertSolanaPublication(records: readonly Evidence[], solanaV1: 
   }
   for (const row of solanaV1) {
     const { kind, scope } = row.statement;
-    if (!isSolanaScope(scope) || !Object.hasOwn(row, 'signature') || !Object.hasOwn(row, 'payload') || Object.keys(row).length !== 3) {
+    if (!isSolanaScope(scope) || isSolanaMainnetConfig(scope) || !Object.hasOwn(row, 'signature') || !Object.hasOwn(row, 'payload') || Object.keys(row).length !== 3) {
       throw new Error('Expected inline Solana record');
     }
     if (scopes.has(scope)) throw new Error('Duplicate Solana scope');
@@ -348,12 +356,15 @@ export function compactPublication(publication: { schema: 1; trust: SignedTrust;
   validateConfigurationPublication(publication.records.map(row => ({ kind: row.statement.kind, scope: row.statement.scope, payload: row.payload })));
   assertConfigurationHeaderBudget(publication.records, publication.trust);
   const documents: Record<string, unknown> = Object.create(null);
-  const solanaV1 = publication.records.filter(record => isSolanaScope(record.statement.scope));
+  const solanaV1 = publication.records.filter(record => isSolanaScope(record.statement.scope) && !isSolanaMainnetConfig(record.statement.scope));
+  const solanaMainnetV1 = publication.records.filter(record => isSolanaMainnetConfig(record.statement.scope));
   const records = publication.records.filter(record => !isSolanaScope(record.statement.scope)).map(record => {
     if (record.statement.kind !== 'descriptor') return record;
     documents[record.statement.digest] = record.payload;
     return { statement: record.statement, signature: record.signature, payloadRef: record.statement.digest };
   });
   assertSolanaPublication(records, solanaV1);
-  return { schema: 1 as const, trust: publication.trust, documents, records, ...(solanaV1.length ? { solanaV1 } : {}) };
+  if (solanaMainnetV1.length) assertSolanaMainnetSection(records, solanaMainnetV1);
+  return { schema: 1 as const, trust: publication.trust, documents, records, ...(solanaV1.length ? { solanaV1 } : {}),
+    ...(solanaMainnetV1.length ? { solanaMainnetV1 } : {}) };
 }

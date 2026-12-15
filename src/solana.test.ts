@@ -7,8 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
 import { SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
+  SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE, isSolanaMainnetConfig,
   solanaTokenScope, isSolanaScope, validateMetadataPayload } from './protocol.ts';
-import { importSolanaSources, preparedDigest } from './publisher.ts';
+import { importSolanaSources, preparedDigest, validatePublicationCandidates } from './publisher.ts';
 import { decodePrepared } from './publicationArtifacts.ts';
 
 const revision = 'a'.repeat(40);
@@ -109,6 +110,23 @@ test('local prepare requires an explicit flag and binds Solana rows in the flat 
   assert.deepEqual(mixed.records.filter(row => isSolanaScope(row.scope)).map(row => row.scope),
     [SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS_SCOPE, solanaTokenScope(mint)]);
   assert.deepEqual(mixed.records.find(row => row.scope === SOLANA_DEVNET_ASSETS_SCOPE)?.payload, SOLANA_DEVNET_ASSETS);
+  const flags = ['--solana-v1', '--solana-mainnet-v1'];
+  const mainnet = JSON.parse(run(flags));
+  const expanded = await snapshot();
+  assert.equal(mainnet.approvedDigest, preparedDigest(expanded));
+  assert.notEqual(mainnet.approvedDigest, result.approvedDigest);
+  assert.deepEqual(expanded.records.filter(row => !isSolanaMainnetConfig(row.scope)), mixed.records);
+  assert.deepEqual(expanded.records.filter(row => isSolanaMainnetConfig(row.scope)), [
+    { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
+    { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+  ]);
+  validatePublicationCandidates(expanded.records);
+  for (const scope of [SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS_SCOPE]) {
+    assert.throws(() => validatePublicationCandidates(expanded.records.filter(row => row.scope !== scope)), /Incomplete Solana mainnet/);
+  }
+  assert.throws(() => decodePrepared({ ...mixed, solanaMainnetV1: [] }), /single bounded/);
+  assert.throws(() => run(['--solana-mainnet-v1']), /local prepare only/);
+  assert.throws(() => run(flags, true), /local prepare only/);
   assert.throws(() => run(['--solana-v1'], true), /local prepare only/);
   assert.throws(() => run(['--solana-v2']), /Unknown option/);
 });

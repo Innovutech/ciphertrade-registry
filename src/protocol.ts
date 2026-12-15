@@ -81,7 +81,7 @@ export type DappPublication = {
   domainAliases: string[]; searchAliases: string[]; logoUrl: string | null;
   enabled: boolean; verified: boolean; source: 'ciphertrade' | 'trustwallet'; revision: string;
 };
-export type NetworkConfigurationPayload = PublicNetworkPayload | TokenCatalogPayload | PrivacyBridgesPayload | TokenFamiliesPayload | TrustedNftsPayload | CotiBridgeRoutesPayload | typeof SOLANA_DEVNET | SolanaDevnetCatalog;
+export type NetworkConfigurationPayload = PublicNetworkPayload | TokenCatalogPayload | PrivacyBridgesPayload | TokenFamiliesPayload | TrustedNftsPayload | CotiBridgeRoutesPayload | SolanaNetwork | SolanaAssetCatalog;
 
 const DOMAIN = 'CipherTrade public metadata v1\n';
 const DAY = 86400000;
@@ -229,6 +229,12 @@ function verifySignature(type: 'trust' | 'record', payload: unknown, signature: 
 }
 
 // A family/version namespace keeps these identities out of legacy EVM catalogs.
+// Full getGenesisHash responses, not the truncated CAIP-2 references.
+export const SOLANA_GENESIS = Object.freeze({
+  devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
+  mainnet: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
+} as const);
+export type SolanaCluster = keyof typeof SOLANA_GENESIS;
 export const SOLANA_DEVNET_SCOPE = 'solana:v1:devnet';
 export const SOLANA_DEVNET = Object.freeze({
   network: 'devnet', name: 'Solana Devnet', nativeSymbol: 'SOL', decimals: 9,
@@ -236,27 +242,67 @@ export const SOLANA_DEVNET = Object.freeze({
   explorerTxUrl: 'https://explorer.solana.com/tx/{hash}?cluster=devnet',
 } as const);
 export const SOLANA_DEVNET_ASSETS_SCOPE = 'solana:v1:devnet:assets';
-export type SolanaDevnetCatalog = {
-  network: 'devnet';
+export const SOLANA_MAINNET_SCOPE = 'solana:v1:mainnet';
+export const SOLANA_MAINNET_ASSETS_SCOPE = 'solana:v1:mainnet:assets';
+export const SOLANA_MAINNET = Object.freeze({
+  network: 'mainnet', name: 'Solana', nativeSymbol: 'SOL', decimals: 9,
+  genesisHash: SOLANA_GENESIS.mainnet,
+  rpcUrl: 'https://api.mainnet.solana.com',
+  explorerTxUrl: 'https://explorer.solana.com/tx/{hash}',
+} as const);
+export type SolanaNetwork = typeof SOLANA_DEVNET | typeof SOLANA_MAINNET;
+export type SolanaDevnetCatalog = ClusterAssets<'devnet'>;
+export type SolanaMainnetCatalog = ClusterAssets<'mainnet'>;
+export type SolanaAssetCatalog = SolanaDevnetCatalog | SolanaMainnetCatalog;
+type ClusterAssets<N extends SolanaCluster> = {
+  network: N;
   native: { symbol: 'SOL'; name: 'Solana'; logoUrl: string; isVerified: true; cgCoinId?: string };
   tokens: readonly {
     mint: string; program: string; symbol: string; name: string; decimals: number;
     logoUrl: string; isDefault: boolean; isVerified: boolean; cgCoinId?: string;
   }[];
 };
-// Only artwork comes from the pinned Trust Wallet repository. The mint is
-// Circle's Devnet identity, never the mainnet address used in the image path.
-const devnetArt = 'https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/';
+// Only artwork is shared. Each cluster pins its own Circle USDC mint.
+const solanaArt = 'https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/';
+const mainnetUsdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const solanaNative = { symbol: 'SOL', name: 'Solana', isVerified: true, cgCoinId: 'solana', logoUrl: solanaArt + 'info/logo.png' } as const;
+const usdc = {
+  program: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  symbol: 'USDC', name: 'USD Coin', decimals: 6, isDefault: true, isVerified: true, cgCoinId: 'usd-coin',
+  logoUrl: solanaArt + 'assets/' + mainnetUsdc + '/logo.png',
+};
 export const SOLANA_DEVNET_ASSETS = freezeMetadata<SolanaDevnetCatalog>({
-  network: 'devnet',
-  native: { symbol: 'SOL', name: 'Solana', isVerified: true, cgCoinId: 'solana', logoUrl: devnetArt + 'info/logo.png' },
-  tokens: [{
-    mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
-    program: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-    symbol: 'USDC', name: 'USD Coin', decimals: 6, isDefault: true, isVerified: true, cgCoinId: 'usd-coin',
-    logoUrl: devnetArt + 'assets/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png',
-  }],
+  network: 'devnet', native: solanaNative,
+  tokens: [{ mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', ...usdc }],
 });
+export const SOLANA_MAINNET_ASSETS = freezeMetadata<SolanaMainnetCatalog>({
+  network: 'mainnet', native: solanaNative, tokens: [{ mint: mainnetUsdc, ...usdc }],
+});
+
+export function isSolanaMainnetConfig(scope: string): boolean {
+  return scope === SOLANA_MAINNET_SCOPE || scope === SOLANA_MAINNET_ASSETS_SCOPE;
+}
+
+export function sameSolanaPublication(a: Statement, b: Statement): boolean {
+  return a.keyId === b.keyId && a.sequence === b.sequence && a.issuedAt === b.issuedAt && a.expiresAt === b.expiresAt;
+}
+
+// Keep the new pair out of solanaV1: its deployed readers reject unknown scopes.
+// The ordinary publication verifier still authenticates every inline record.
+export function assertSolanaMainnetSection(records: readonly Evidence[], pair: readonly SignedRecord[]): void {
+  const chains = records.find(({ statement }) => statement.kind === 'networks' && statement.scope === 'chains');
+  if (!chains || pair.length !== 2 || pair[0]!.statement.scope === pair[1]!.statement.scope) {
+    throw new Error('Incomplete Solana mainnet configuration');
+  }
+  for (const row of pair) {
+    const { statement } = row;
+    if (statement.kind !== 'networks' || !isSolanaMainnetConfig(statement.scope) || !sameSolanaPublication(chains.statement, statement)
+      || !Object.hasOwn(row, 'statement') || !Object.hasOwn(row, 'signature') || !Object.hasOwn(row, 'payload') || Object.keys(row).length !== 3) {
+      throw new Error('Invalid Solana mainnet publication');
+    }
+    validateNetworkConfigurationPayload(statement.scope, row.payload);
+  }
+}
 
 export type SolanaTokenPublication = {
   network: 'mainnet'; mint: string; symbol: string; decimals: number;
@@ -295,6 +341,7 @@ function validateDevnetCatalog(input: unknown): void {
     if (Object.hasOwn(row, 'cgCoinId') && (row.isVerified !== true || typeof row.cgCoinId !== 'string'
       || !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(row.cgCoinId))) throw new Error('Invalid Solana market reference');
     assertSolanaMint(row.mint);
+    if (row.mint === mainnetUsdc) throw new Error('Invalid Solana Devnet token');
     unique(mints, row.mint);
     integer(row.decimals, 255);
     text(row.symbol, 32);
@@ -405,7 +452,8 @@ export function validateMetadataPayload(kind: MetadataKind, scope: string, paylo
   if (!KINDS.includes(kind)) throw new Error('Unsupported publication kind');
   if (isSolanaScope(scope)) {
     if (kind === 'token') return validateSolanaToken(scope, row);
-    if (kind !== 'networks' || (scope !== SOLANA_DEVNET_SCOPE && scope !== SOLANA_DEVNET_ASSETS_SCOPE)) throw new Error('Unsupported Solana scope');
+    if (kind !== 'networks' || (scope !== SOLANA_DEVNET_SCOPE && scope !== SOLANA_DEVNET_ASSETS_SCOPE
+      && !isSolanaMainnetConfig(scope))) throw new Error('Unsupported Solana scope');
   }
   if (kind === 'networks') validateNetworkConfigurationPayload(scope, payload);
   if (kind === 'token' || kind === 'asset' || kind === 'classification') {
@@ -614,6 +662,11 @@ export function validateDomainPayload(input: unknown): asserts input is DomainPa
   }
 }
 export function validateNetworkConfigurationPayload(scope: string, input: unknown): asserts input is NetworkConfigurationPayload {
+  if (isSolanaMainnetConfig(scope)) {
+    const expected = scope === SOLANA_MAINNET_SCOPE ? SOLANA_MAINNET : SOLANA_MAINNET_ASSETS;
+    if (canonicalMetadata(input) !== canonicalMetadata(expected)) throw new Error('Invalid Solana mainnet configuration');
+    return;
+  }
   if (scope === SOLANA_DEVNET_ASSETS_SCOPE) return validateDevnetCatalog(input);
   if (scope === SOLANA_DEVNET_SCOPE) {
     if (canonicalMetadata(input) !== canonicalMetadata(SOLANA_DEVNET)) throw new Error('Invalid Solana devnet configuration');
@@ -659,6 +712,13 @@ export function validateConfigurationPublication(records: readonly { kind: Metad
   if (configuration.has(devnetAssets)) {
     if (!configuration.has(devnet)) throw new Error('Missing Solana Devnet network');
     required.add(devnetAssets);
+  }
+  const mainnet = 'networks:' + SOLANA_MAINNET_SCOPE;
+  const mainnetAssets = 'networks:' + SOLANA_MAINNET_ASSETS_SCOPE;
+  if (configuration.has(mainnet) || configuration.has(mainnetAssets)) {
+    if (!configuration.has(mainnet) || !configuration.has(mainnetAssets)) throw new Error('Incomplete Solana mainnet configuration');
+    required.add(mainnet);
+    required.add(mainnetAssets);
   }
   for (const chainId of Object.keys(chains).map(Number)) for (const prefix of NETWORK_CHAIN_SCOPES) required.add(`networks:${networkConfigScope(prefix, chainId)}`);
   // Legacy-only snapshots remain installable. A dual-scope snapshot must cover every chain.

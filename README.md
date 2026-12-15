@@ -28,14 +28,23 @@ pin. Its mints, programs, decimals, default and verified flags come from the
 Devnet catalog, never from mainnet discovery or an artwork URL. Both records
 must match the signer and sequence of `networks:chains`.
 
+For manual preparation only, append `--solana-mainnet-v1` to the command
+above to include the pinned mainnet network and SOL / Circle USDC defaults.
+Neither switch is accepted by the signing command or GitHub Actions. There
+is no runtime activation or permission to swap implied by preparation.
+
 All Solana rows stay in the flat review and role-signing inputs. Only the
-final release separates them into inline `solanaV1` records. Mainnet tokens
+final release separates the optional mainnet configuration pair into inline
+`solanaMainnetV1` records alongside the unchanged `solanaV1` section. The
+pair must match the signer, sequence and lifetime of `networks:chains`.
+Individual mainnet tokens
 match a legacy token signer and sequence. The combined limits remain 100,000
 records and 64 MiB per artifact. Install compatible readers before introducing
 the catalog. Renewals preserve the authenticated snapshot, including older
 publications without assets. A later change review can remove individual
 mainnet mints, but cannot drop the entire mainnet token feed or either
-previously published Devnet scope. Assets require the Devnet configuration.
+previously published Devnet scope or mainnet configuration pair. Devnet
+assets require the Devnet configuration.
 
 ## dApp directory
 

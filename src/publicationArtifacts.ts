@@ -4,7 +4,8 @@ import type { PreparedPublication } from './publisher.ts';
 export const MAX_PUBLICATION_RECORDS = 100000;
 
 export function assertFlatArtifact(input: { records: unknown[] }) {
-  if (!Array.isArray(input.records) || input.records.length > MAX_PUBLICATION_RECORDS || Object.hasOwn(input, 'solanaV1')) {
+  if (!Array.isArray(input.records) || input.records.length > MAX_PUBLICATION_RECORDS
+    || Object.hasOwn(input, 'solanaV1') || Object.hasOwn(input, 'solanaMainnetV1')) {
     throw new Error('Invalid publication artifact: expected a single bounded records list');
   }
 }
