@@ -1,5 +1,5 @@
-import { canonicalMetadata, metadataDigest, isSolanaScope, MAX_RECORD_BYTES, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS_SCOPE,
-  SOLANA_MAINNET_ASSETS_SCOPE, type SignedRecord, type SolanaDevnetCatalog } from './protocol.ts';
+import { canonicalMetadata, metadataDigest, isSolanaScope, solanaTokenScope, MAX_RECORD_BYTES, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS_SCOPE,
+  SOLANA_MAINNET_ASSETS_SCOPE, type SignedRecord, type SolanaDevnetCatalog, type SolanaMainnetCatalog } from './protocol.ts';
 import { assertFlatArtifact } from './publicationArtifacts.ts';
 import type { PreparedPublication } from './publisher.ts';
 
@@ -103,6 +103,10 @@ export function publicationReport(prepared: PreparedPublication, previous?: { re
   const curated = new Set(prepared.records.filter(row => row.kind === 'classification'
     && ((row.payload as { verified?: boolean }).verified === true || (row.payload as { default?: boolean }).default === true))
     .map(row => row.scope));
+  const mainnet = afterRows.get('networks:' + SOLANA_MAINNET_ASSETS_SCOPE)?.payload as SolanaMainnetCatalog | undefined;
+  for (const token of mainnet?.tokens ?? []) {
+    if (token.isVerified || token.isDefault) curated.add(solanaTokenScope(token.mint));
+  }
   const spamConflicts = prepared.records.filter(row => row.kind === 'token'
     && (row.payload as { spam?: boolean }).spam === true && curated.has(row.scope)).map(row => row.scope);
   const reference = (payload: unknown) => { const digest = hash(payload); descriptorPayloads[digest] = payload; return digest; };
@@ -130,8 +134,10 @@ export function publicationReport(prepared: PreparedPublication, previous?: { re
     const assets = afterRows.get('networks:' + SOLANA_DEVNET_ASSETS_SCOPE)?.payload as SolanaDevnetCatalog | undefined;
     const tokens = solana.filter(row => row.kind === 'token').length;
     notes.push(`Solana v1: devnet ${devnet}; mainnet tokens: ${tokens}; devnet assets: ${assets ? 'included' : 'absent'}; devnet tokens: ${assets?.tokens.length ?? 0}; removed records: ${missing.length}. Mainnet token metadata does not grant verification or default status.`);
-    if (afterRows.has('networks:' + SOLANA_MAINNET_ASSETS_SCOPE)) {
-      notes.push('Solana mainnet v1: network and verified SOL / Circle USDC defaults included. No swap authorization.');
+    if (mainnet) {
+      const defaults = mainnet.tokens.filter(row => row.isDefault).length;
+      const verified = mainnet.tokens.filter(row => row.isVerified).length;
+      notes.push(`Solana mainnet v1: network and native SOL included; curated mints: ${mainnet.tokens.length}; defaults: ${defaults}; verified: ${verified}. No swap authorization.`);
     }
   }
   if (capacity.largestDescriptorBytes >= MAX_RECORD_BYTES * 0.9) notes.push(`Descriptor capacity: the largest canonical document uses ${capacity.largestDescriptorBytes} of ${MAX_RECORD_BYTES} bytes. Documents over this per-record limit are rejected; this is separate from total catalog capacity.`);

@@ -10,6 +10,7 @@ import { SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET
   SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE, isSolanaMainnetConfig,
   solanaTokenScope, isSolanaScope, validateMetadataPayload } from './protocol.ts';
 import { importSolanaSources, preparedDigest, validatePublicationCandidates } from './publisher.ts';
+import { publicationReport } from './publicationReport.ts';
 import { decodePrepared } from './publicationArtifacts.ts';
 
 const revision = 'a'.repeat(40);
@@ -17,6 +18,11 @@ const mint = ethers.encodeBase58('0x' + 'ab'.repeat(32));
 const info = { id: mint, type: 'SPL', status: 'active', symbol: 'TEST', decimals: 6, name: 'Test',
   verified: true, badge: 'official', default: true, logoUrl: 'https://example.org/not-trusted.png' };
 const png = Buffer.from('89504e470d0a1a0a0000000d494844520000004000000040', 'hex');
+const network = { ...SOLANA_MAINNET, name: 'Mainnet fixture', rpcUrl: 'https://node.example.org/',
+  explorerTxUrl: 'https://explorer.example.org/transactions/{hash}' };
+const asset = { ...SOLANA_MAINNET_ASSETS.tokens[0]!, mint, symbol: 'TEST', name: 'Test', cgCoinId: 'fixture-id',
+  logoUrl: `https://raw.githubusercontent.com/trustwallet/assets/${revision}/blockchains/solana/assets/${mint}/logo.png` };
+const assets = { ...SOLANA_MAINNET_ASSETS, tokens: [asset] };
 
 async function fixture(t: TestContext) {
   const tmp = await fs.realpath(os.tmpdir());
@@ -69,6 +75,50 @@ test('only exact SPL identities are imported; badges and unpinned logos never pr
   await assert.rejects(importSolanaSources({ revisions: options.revisions }), /pinned/);
 });
 
+test('checked-in mainnet source is independently valid and imported in full with no implicit additions', async t => {
+  const { options } = await fixture(t);
+  const curatedDirectory = fileURLToPath(new URL('../catalog/', import.meta.url));
+  const source = JSON.parse(await fs.readFile(path.join(curatedDirectory, 'solana.mainnet.json'), 'utf8'));
+  const rows = await importSolanaSources({ ...options, curatedDirectory }, true);
+  assert.deepEqual(rows.filter(row => isSolanaMainnetConfig(row.scope)), [
+    { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: source.network },
+    { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: source.assets },
+  ]);
+  for (const row of rows) validateMetadataPayload(row.kind, row.scope, row.payload);
+});
+
+test('mainnet opt-in needs both curated records and keeps independent pinned SPL and spam evidence', async t => {
+  const { root, options, write } = await fixture(t);
+  const input = { ...options, curatedDirectory: root };
+  const save = (source: unknown) => fs.writeFile(path.join(root, 'solana.mainnet.json'), JSON.stringify(source));
+  const load = () => importSolanaSources(input, true);
+  await assert.rejects(load(), /ENOENT/);
+  await assert.rejects(importSolanaSources(options, true), /pinned curated/);
+  await assert.rejects(importSolanaSources({ ...input, revisions: { ...input.revisions, curated: 'main' } }, true), /pinned curated/);
+  for (const source of [{ assets }, { network }, { network, assets, defaults: [] },
+    { network: { ...network, genesisHash: 'wrong' }, assets }, { network: { ...network, rpcUrl: 'http://node.example.org' }, assets },
+    { network, assets: SOLANA_DEVNET_ASSETS }, { network, assets: { ...assets, tokens: [asset, asset] } },
+    { network, assets: { ...assets, tokens: [{ ...asset, logoUrl: SOLANA_MAINNET_ASSETS.native.logoUrl }] } }]) {
+    await save(source);
+    await assert.rejects(load());
+  }
+  await save({ network, assets });
+  await write({ ...info, status: 'spam' });
+  const prepared = { schema: 1 as const, sequence: 1, issuedAt: 1, expiresAt: 2, sources: [], records: await load() };
+  assert.deepEqual(prepared.records.find(row => row.scope === solanaTokenScope(mint))?.payload, {
+    network: 'mainnet', mint, symbol: 'TEST', name: 'Test', decimals: 6, spam: true, source: 'trustwallet', revision,
+  });
+  const report = publicationReport(prepared);
+  assert.deepEqual(report.spamConflicts, [solanaTokenScope(mint)]);
+  assert.match(report.notes.join(' '), /curated mints: 1; defaults: 1; verified: 1/);
+  await save({ network, assets: { ...assets, tokens: [] } });
+  const changed = { ...prepared, records: await load() };
+  assert.notEqual(preparedDigest(changed), preparedDigest(prepared));
+  assert.deepEqual(changed.records.filter(row => row.kind === 'token'), prepared.records.filter(row => row.kind === 'token'));
+  assert.deepEqual(publicationReport(changed).spamConflicts, []);
+  assert.match(publicationReport(changed).notes.join(' '), /curated mints: 0; defaults: 0; verified: 0/);
+});
+
 test('Devnet market references are optional for old catalogs and restricted to valid verified assets', () => {
   const validate = (payload: unknown) => validateMetadataPayload('networks', SOLANA_DEVNET_ASSETS_SCOPE, payload);
   const { native, tokens } = SOLANA_DEVNET_ASSETS;
@@ -111,14 +161,15 @@ test('local prepare requires an explicit flag and binds Solana rows in the flat 
     [SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS_SCOPE, solanaTokenScope(mint)]);
   assert.deepEqual(mixed.records.find(row => row.scope === SOLANA_DEVNET_ASSETS_SCOPE)?.payload, SOLANA_DEVNET_ASSETS);
   const flags = ['--solana-v1', '--solana-mainnet-v1'];
+  await fs.writeFile(path.join(root, 'solana.mainnet.json'), JSON.stringify({ network, assets }));
   const mainnet = JSON.parse(run(flags));
   const expanded = await snapshot();
   assert.equal(mainnet.approvedDigest, preparedDigest(expanded));
   assert.notEqual(mainnet.approvedDigest, result.approvedDigest);
   assert.deepEqual(expanded.records.filter(row => !isSolanaMainnetConfig(row.scope)), mixed.records);
   assert.deepEqual(expanded.records.filter(row => isSolanaMainnetConfig(row.scope)), [
-    { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
-    { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+    { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: network },
+    { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: assets },
   ]);
   validatePublicationCandidates(expanded.records);
   for (const scope of [SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS_SCOPE]) {

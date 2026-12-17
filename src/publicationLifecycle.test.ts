@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
 import { metadataDigest, signatureDigest, SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
+  SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
   solanaTokenScope, type MetadataKind, type TrustPayload } from './protocol.ts';
 import { artifactJson, encodeSignedPart, decodeSignedPart, decodePrepared, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { publicationReport, renderPublicationReview } from './publicationReport.ts';
@@ -75,6 +76,38 @@ test('Solana additions, scoped signing, final partition and renewal bind the sam
   }
   const revoked = trust({ ...policy, sequence: 2, revokedDigests: [metadataDigest(spl)] });
   assert.throws(() => finalizePublication({ ...options, mode: 'renewal', previous: baseline, trust: revoked }), /no longer authorized/);
+});
+
+test('mainnet changes preserve separate v1 sections and renew the authenticated catalog, not new defaults', () => {
+  const pair = [
+    { kind: 'networks' as const, scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
+    { kind: 'networks' as const, scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+  ];
+  const old = publishMixed({ ...mixed, records: [...mixed.records, ...pair] });
+  const previous = verifyPrevious(old, roots, now);
+  const options = { roots, trust: trust(), now, previous };
+  const network = { ...SOLANA_MAINNET, rpcUrl: 'https://node.example.org', name: 'Updated Solana' };
+  const assets = { ...SOLANA_MAINNET_ASSETS, tokens: [] };
+  const reviewed = { ...mixed, baseDigest: previous.contentDigest, records: [...mixed.records,
+    { ...pair[0]!, payload: network }, { ...pair[1]!, payload: assets }] };
+  const approvedDigest = preparedDigest(reviewed);
+  const report = publicationReport(reviewed, previous);
+  assert.deepEqual(report.changed, pair.map(row => 'networks:' + row.scope));
+  assert.match(report.notes.join(' '), /curated mints: 0; defaults: 0; verified: 0/);
+  const next = finalizePublication({ ...options, mode: 'changes', reviewed, approvedDigest });
+  const wire = publishMixed(next);
+  assert.deepEqual(wire.records.map(row => row.statement.scope), old.records.map(row => row.statement.scope));
+  assert.deepEqual(wire.solanaV1?.map(row => row.payload), old.solanaV1?.map(row => row.payload));
+  assert.deepEqual(wire.solanaMainnetV1?.map(row => row.payload), [network, assets]);
+  const baseline = verifyPrevious(JSON.parse(artifactJson(wire)), roots, now);
+  const renewed = finalizePublication({ ...options, mode: 'renewal', previous: baseline, now: now + 1 });
+  assert.equal(verifyPrevious(publishMixed(renewed), roots, now).contentDigest, baseline.contentDigest);
+  const dropped = { ...mixed, baseDigest: baseline.contentDigest };
+  assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: baseline, reviewed: dropped,
+    approvedDigest: preparedDigest(dropped) }), /Solana coverage/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaMainnetV1: old.solanaMainnetV1 }, roots, now), /Invalid Solana mainnet/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaMainnetV1: wire.solanaMainnetV1!.map(row =>
+    row.statement.scope === SOLANA_MAINNET_SCOPE ? { ...row, payload: SOLANA_MAINNET } : row) }, roots, now), /mismatched/);
 });
 
 test('Devnet assets upgrade a v1 publication without changing legacy renewal or allowing a later downgrade', () => {

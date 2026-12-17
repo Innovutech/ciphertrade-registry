@@ -9,7 +9,7 @@ import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifa
 import {
   canonicalMetadata, metadataDigest, signatureDigest, tokenIdentity, tokenScope, descriptorScope,
   SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
-  SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
+  SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS_SCOPE, object,
   assertSolanaMainnetSection, isSolanaMainnetConfig,
   isSolanaScope, solanaTokenScope, validateMetadataPayload, type SolanaTokenPublication, type Evidence,
   validateConfigurationPublication, MetadataVerifier, encodeMetadataHeader, MAX_HEADER_BYTES, type MetadataKind, type SignedRecord, type SignedTrust, type RootKey, type TokenPublication,
@@ -58,7 +58,10 @@ async function logo(directory: string, relative: string, baseUrl: string, checkD
   } catch { return {}; }
 }
 
-export async function importSolanaSources(options: Pick<ImportOptions, 'trustWalletDirectory' | 'revisions'>, includeMainnet = false): Promise<Candidate[]> {
+export async function importSolanaSources(
+  options: Pick<ImportOptions, 'trustWalletDirectory' | 'revisions'> & { curatedDirectory?: string },
+  includeMainnet = false,
+): Promise<Candidate[]> {
   const root = options.trustWalletDirectory;
   const revision = options.revisions.trustWallet;
   if (!root || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) throw new Error('Solana requires a pinned Trust Wallet source');
@@ -72,9 +75,18 @@ export async function importSolanaSources(options: Pick<ImportOptions, 'trustWal
     { kind: 'networks', scope: SOLANA_DEVNET_ASSETS_SCOPE, payload: SOLANA_DEVNET_ASSETS },
   ];
   if (includeMainnet) {
+    if (!options.curatedDirectory || typeof options.revisions.curated !== 'string' || !/^[0-9a-f]{40}$/.test(options.revisions.curated)) {
+      throw new Error('Solana mainnet requires a pinned curated source');
+    }
+    const source = object(await readJson(path.join(options.curatedDirectory, 'solana.mainnet.json')));
+    if (Object.keys(source).length !== 2 || !Object.hasOwn(source, 'network') || !Object.hasOwn(source, 'assets')) {
+      throw new Error('Expected Solana mainnet network and assets');
+    }
+    validateMetadataPayload('networks', SOLANA_MAINNET_SCOPE, source.network);
+    validateMetadataPayload('networks', SOLANA_MAINNET_ASSETS_SCOPE, source.assets);
     records.push(
-      { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
-      { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+      { kind: 'networks', scope: SOLANA_MAINNET_SCOPE, payload: source.network },
+      { kind: 'networks', scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: source.assets },
     );
   }
   const assets = await fs.readdir(directory, { withFileTypes: true });

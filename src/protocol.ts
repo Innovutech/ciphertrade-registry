@@ -244,13 +244,18 @@ export const SOLANA_DEVNET = Object.freeze({
 export const SOLANA_DEVNET_ASSETS_SCOPE = 'solana:v1:devnet:assets';
 export const SOLANA_MAINNET_SCOPE = 'solana:v1:mainnet';
 export const SOLANA_MAINNET_ASSETS_SCOPE = 'solana:v1:mainnet:assets';
-export const SOLANA_MAINNET = Object.freeze({
+export type SolanaMainnetNetwork = Readonly<{
+  network: 'mainnet'; name: string; nativeSymbol: 'SOL'; decimals: 9;
+  genesisHash: typeof SOLANA_GENESIS.mainnet; rpcUrl: string; explorerTxUrl: string;
+}>;
+// Legacy display reference, not a fallback for signed mainnet configuration.
+export const SOLANA_MAINNET: SolanaMainnetNetwork = Object.freeze({
   network: 'mainnet', name: 'Solana', nativeSymbol: 'SOL', decimals: 9,
   genesisHash: SOLANA_GENESIS.mainnet,
   rpcUrl: 'https://api.mainnet.solana.com',
   explorerTxUrl: 'https://explorer.solana.com/tx/{hash}',
 } as const);
-export type SolanaNetwork = typeof SOLANA_DEVNET | typeof SOLANA_MAINNET;
+export type SolanaNetwork = typeof SOLANA_DEVNET | SolanaMainnetNetwork;
 export type SolanaDevnetCatalog = ClusterAssets<'devnet'>;
 export type SolanaMainnetCatalog = ClusterAssets<'mainnet'>;
 export type SolanaAssetCatalog = SolanaDevnetCatalog | SolanaMainnetCatalog;
@@ -275,6 +280,7 @@ export const SOLANA_DEVNET_ASSETS = freezeMetadata<SolanaDevnetCatalog>({
   network: 'devnet', native: solanaNative,
   tokens: [{ mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', ...usdc }],
 });
+// Historical v1 example only. No mint here is required or trusted by the reader.
 export const SOLANA_MAINNET_ASSETS = freezeMetadata<SolanaMainnetCatalog>({
   network: 'mainnet', native: solanaNative, tokens: [{ mint: mainnetUsdc, ...usdc }],
 });
@@ -300,6 +306,8 @@ export function assertSolanaMainnetSection(records: readonly Evidence[], pair: r
       || !Object.hasOwn(row, 'statement') || !Object.hasOwn(row, 'signature') || !Object.hasOwn(row, 'payload') || Object.keys(row).length !== 3) {
       throw new Error('Invalid Solana mainnet publication');
     }
+    // The v1 client bounds the entire response, not just its signed payload.
+    canonicalMetadata({ record: row });
     validateNetworkConfigurationPayload(statement.scope, row.payload);
   }
 }
@@ -323,25 +331,81 @@ export function solanaTokenScope(mint: string): string {
   return 'solana:v1:mainnet:' + mint;
 }
 
-function validateDevnetCatalog(input: unknown): void {
+function solanaLabel(label: unknown, limit: number): asserts label is string {
+  text(label, limit);
+  if (label.trim() !== label || /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(label)) {
+    throw new Error('Invalid Solana token label');
+  }
+}
+
+function validateMainnetEndpoint(value: unknown, explorer: boolean): void {
+  text(value, 2048);
+  const resolved = explorer ? value.replace('{hash}', 'txid') : value;
+  if (!/^https:\/\/[^/?#@{}]+(?:[/?]|$)/.test(value) || /[{}#]/.test(resolved)) {
+    throw new Error('Invalid Solana mainnet endpoint');
+  }
+  publicUrl(value);
+  const url = new URL(value);
+  if (explorer) {
+    // Exactly one substitution must survive URL normalization without changing the origin.
+    const target = new URL(resolved);
+    if (target.origin !== url.origin || target.href === url.href) throw new Error('Invalid Solana explorer template');
+  }
+  if (/^api\.(devnet|testnet)\.solana\.com\.?$/i.test(url.hostname)
+    || [...url.searchParams].some(([key, target]) =>
+      (/^cluster$/i.test(key) && !/^mainnet(?:-beta)?$/.test(target))
+      || (/^network$/i.test(key) && /^(devnet|testnet)$/i.test(target)))) {
+    throw new Error('Conflicting Solana cluster');
+  }
+}
+
+function validateMainnetNetwork(input: unknown): void {
+  const row = object(input);
+  exact(row, ['network', 'name', 'nativeSymbol', 'decimals', 'genesisHash', 'rpcUrl', 'explorerTxUrl']);
+  solanaLabel(row.name, 128);
+  if (row.network !== 'mainnet' || row.genesisHash !== SOLANA_GENESIS.mainnet || row.nativeSymbol !== 'SOL'
+    || row.decimals !== 9 || /\b(?:devnet|testnet)\b/i.test(row.name)) throw new Error('Invalid Solana mainnet configuration');
+  validateMainnetEndpoint(row.rpcUrl, false);
+  validateMainnetEndpoint(row.explorerTxUrl, true);
+}
+
+function validateSolanaMarket(row: Record<string, unknown>): void {
+  if (Object.hasOwn(row, 'cgCoinId') && (row.isVerified !== true || typeof row.cgCoinId !== 'string'
+    || !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(row.cgCoinId))) throw new Error('Invalid Solana market reference');
+}
+
+function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
   const catalog = object(input);
   exact(catalog, ['network', 'native', 'tokens']);
-  // Older catalogs omit the price reference. Validate their identity without
-  // filling in missing market data or altering the authenticated payload.
   const native = object(catalog.native);
-  const expected = SOLANA_DEVNET_ASSETS.native;
-  if (catalog.network !== 'devnet' || canonicalMetadata({ cgCoinId: expected.cgCoinId, ...native }) !== canonicalMetadata(expected)) {
-    throw new Error('Invalid Solana Devnet native asset');
+  if (cluster === 'devnet') {
+    // Older Devnet catalogs omit the price reference. Never fill it in.
+    const expected = SOLANA_DEVNET_ASSETS.native;
+    if (catalog.network !== 'devnet' || canonicalMetadata({ cgCoinId: expected.cgCoinId, ...native }) !== canonicalMetadata(expected)) {
+      throw new Error('Invalid Solana Devnet native asset');
+    }
+    list(catalog.tokens, 256);
+  } else {
+    // Bound the complete curated record; the independent mint feed is not a list of defaults.
+    canonicalMetadata(catalog);
+    fields(native, ['symbol', 'name', 'logoUrl', 'isVerified'], ['cgCoinId']);
+    validateSolanaMarket(native);
+    if (catalog.network !== 'mainnet' || !Array.isArray(catalog.tokens) || native.symbol !== 'SOL'
+      || native.name !== 'Solana' || native.isVerified !== true || typeof native.logoUrl !== 'string'
+      || !/^https:\/\/raw\.githubusercontent\.com\/trustwallet\/assets\/[a-f0-9]{40}\/blockchains\/solana\/info\/logo\.png$/.test(native.logoUrl)) {
+      throw new Error('Invalid Solana mainnet assets');
+    }
   }
-  list(catalog.tokens, 256);
   const mints = new Set<string>();
   for (const token of catalog.tokens) {
     const row = object(token);
     fields(row, ['mint', 'program', 'symbol', 'name', 'decimals', 'logoUrl', 'isDefault', 'isVerified'], ['cgCoinId']);
-    if (Object.hasOwn(row, 'cgCoinId') && (row.isVerified !== true || typeof row.cgCoinId !== 'string'
-      || !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(row.cgCoinId))) throw new Error('Invalid Solana market reference');
+    validateSolanaMarket(row);
     assertSolanaMint(row.mint);
-    if (row.mint === mainnetUsdc) throw new Error('Invalid Solana Devnet token');
+    if (cluster === 'devnet' && row.mint === mainnetUsdc) throw new Error('Invalid Solana Devnet token');
+    if (cluster === 'mainnet' && SOLANA_DEVNET_ASSETS.tokens.some(asset => asset.mint === row.mint)) {
+      throw new Error('Invalid Solana mainnet token');
+    }
     unique(mints, row.mint);
     integer(row.decimals, 255);
     text(row.symbol, 32);
@@ -350,8 +414,9 @@ function validateDevnetCatalog(input: unknown): void {
       || typeof row.isVerified !== 'boolean' || typeof row.isDefault !== 'boolean' || (row.isDefault && !row.isVerified)
       || !/^[a-zA-Z0-9._-]+$/.test(row.symbol) || row.name !== row.name.trim() || /[^ -~]/.test(row.name)
       || typeof row.logoUrl !== 'string'
-      || !/^https:\/\/raw\.githubusercontent\.com\/trustwallet\/assets\/[a-f0-9]{40}\/blockchains\/solana\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}\/logo\.png$/.test(row.logoUrl)) {
-      throw new Error('Invalid Solana Devnet token');
+      || !/^https:\/\/raw\.githubusercontent\.com\/trustwallet\/assets\/[a-f0-9]{40}\/blockchains\/solana\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}\/logo\.png$/.test(row.logoUrl)
+      || (cluster === 'mainnet' && !row.logoUrl.endsWith('/' + row.mint + '/logo.png'))) {
+      throw new Error(cluster === 'mainnet' ? 'Invalid Solana mainnet token' : 'Invalid Solana Devnet token');
     }
   }
 }
@@ -364,11 +429,7 @@ function validateSolanaToken(scope: string, row: Record<string, unknown>): void 
   integer(row.decimals, 255);
   for (const key of ['symbol', 'name']) {
     if (key === 'name' && !Object.hasOwn(row, key)) continue;
-    const label = row[key];
-    text(label, key === 'symbol' ? 64 : 128);
-    if (label.trim() !== label || /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(label)) {
-      throw new Error('Invalid Solana token label');
-    }
+    solanaLabel(row[key], key === 'symbol' ? 64 : 128);
   }
   if (row.logoUrl !== undefined && row.logoUrl !==
     `https://raw.githubusercontent.com/trustwallet/assets/${row.revision}/blockchains/solana/assets/${row.mint}/logo.png`) {
@@ -662,12 +723,9 @@ export function validateDomainPayload(input: unknown): asserts input is DomainPa
   }
 }
 export function validateNetworkConfigurationPayload(scope: string, input: unknown): asserts input is NetworkConfigurationPayload {
-  if (isSolanaMainnetConfig(scope)) {
-    const expected = scope === SOLANA_MAINNET_SCOPE ? SOLANA_MAINNET : SOLANA_MAINNET_ASSETS;
-    if (canonicalMetadata(input) !== canonicalMetadata(expected)) throw new Error('Invalid Solana mainnet configuration');
-    return;
-  }
-  if (scope === SOLANA_DEVNET_ASSETS_SCOPE) return validateDevnetCatalog(input);
+  if (scope === SOLANA_MAINNET_SCOPE) return validateMainnetNetwork(input);
+  if (scope === SOLANA_MAINNET_ASSETS_SCOPE) return validateSolanaCatalog(input, 'mainnet');
+  if (scope === SOLANA_DEVNET_ASSETS_SCOPE) return validateSolanaCatalog(input, 'devnet');
   if (scope === SOLANA_DEVNET_SCOPE) {
     if (canonicalMetadata(input) !== canonicalMetadata(SOLANA_DEVNET)) throw new Error('Invalid Solana devnet configuration');
     return;

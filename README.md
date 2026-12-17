@@ -29,9 +29,21 @@ Devnet catalog, never from mainnet discovery or an artwork URL. Both records
 must match the signer and sequence of `networks:chains`.
 
 For manual preparation only, append `--solana-mainnet-v1` to the command
-above to include the pinned mainnet network and SOL / Circle USDC defaults.
-Neither switch is accepted by the signing command or GitHub Actions. There
-is no runtime activation or permission to swap implied by preparation.
+above. The pinned curated checkout must contain `catalog/solana.mainnet.json`.
+Its `network` and `assets` are the two complete reviewed payloads. Missing
+or invalid input fails preparation; no bundled defaults are merged. Neither
+switch is accepted by the signing command or GitHub Actions. Preparation
+does not activate mainnet or authorize swaps.
+
+The full genesis hash and native SOL units identify the cluster. Review
+public HTTPS RPC and explorer endpoints (one `{hash}` outside the origin)
+and verify the RPC genesis before use. Review each mint, token program and
+decimals against chain data independently. Use exact-case mint-specific
+Trust Wallet artwork URLs pinned to a commit. Only verified entries may be
+defaults or carry a market ID. The separate Trust Wallet mint feed never
+sets these fields; flagged conflicts appear in the review. The catalog can
+replace or remove entries, including all SPL defaults, without changing
+the scope or affecting mint discovery.
 
 All Solana rows stay in the flat review and role-signing inputs. Only the
 final release separates the optional mainnet configuration pair into inline
@@ -39,8 +51,10 @@ final release separates the optional mainnet configuration pair into inline
 pair must match the signer, sequence and lifetime of `networks:chains`.
 Individual mainnet tokens
 match a legacy token signer and sequence. The combined limits remain 100,000
-records and 64 MiB per artifact. Install compatible readers before introducing
-the catalog. Renewals preserve the authenticated snapshot, including older
+records and 64 MiB per artifact. Each mainnet response, including the signed
+record envelope, must fit the client's 192 KiB budget. Upgrade full-release
+readers and clients that still require the original exact mainnet values
+before changing those values. Renewals preserve the authenticated snapshot, including older
 publications without assets. A later change review can remove individual
 mainnet mints, but cannot drop the entire mainnet token feed or either
 previously published Devnet scope or mainnet configuration pair. Devnet
