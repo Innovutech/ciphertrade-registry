@@ -23,10 +23,12 @@ if (mode === 'prepare') {
   }));
 } else if (mode === 'digest') {
   const { preparedDigest } = await import('../src/publisher.ts');
+  const { prepareSolanaChanges } = await import('../src/publicationLifecycle.ts');
   const prepared = decodePrepared(await json('work/prepared.json'));
   const { publicationReport, renderPublicationReview } = await import('../src/publicationReport.ts');
   const { publicationReviewContext } = await import('./publication-review.mjs');
   const previous = await latestPublication((await json('trust/roots.json')).keys);
+  await prepareSolanaChanges(prepared, previous, await json('work/config.json'), process.env.INCLUDE_SOLANA_V1 === 'true');
   const { positionPolicyWithdrawals } = await import('../src/positionPolicyDescriptors.ts');
   prepared.records.push(...positionPolicyWithdrawals(prepared.records, previous));
   prepared.baseDigest = previous?.contentDigest ?? null;

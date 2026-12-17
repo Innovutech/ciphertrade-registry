@@ -10,10 +10,32 @@ Signed public configuration, token metadata and ERC-7730 Clear Signing descripto
 Sources include CipherTrade's curated catalog, Trust Wallet assets and the ERC-7730 registry.
 External token metadata does not grant verified status.
 
-## Local Solana v1 preparation
+## Solana v1 change review
+
+For first inclusion, run **Publish signed metadata** manually on `main`
+and check **Review first inclusion of Solana v1** (`include_solana_v1`).
+The checkbox defaults to off. A push, a scheduled run or an unchecked
+dispatch cannot add a new Solana feed. After the first approved release,
+these runs refresh the already published feeds from the pinned checkouts.
+Leaving the box unchecked does not remove existing coverage. If a later
+run supersedes the first unapproved review, dispatch again with the box
+checked.
+
+The digest step authenticates the previous release, then adds the requested
+network, asset and SPL records to the same snapshot as EVM. It checks the
+curated and Trust Wallet revisions and rejects an empty requested SPL feed.
+Review the **entire** batch, including unrelated changes, through
+`metadata-review`. Check the RPC and genesis, default mints, spam conflicts,
+and reader compatibility before approving. Dispatch is not approval.
+Role signing and renewal do not read this input or re-import sources.
+Renewal reissues only the authentic last release. No wallet feature switch
+or swap route is enabled by this workflow.
+
+### Local preparation
 
 `node src/cli.ts prepare work/config.json work/prepared.json --solana-v1`
-opts in locally. The default and GitHub preparation paths remain unchanged.
+opts in locally. Running the local preparation command without flags still
+omits Solana.
 Use a Trust Wallet checkout matching the 40-character commit in
 `revisions.trustWallet`. The importer reads only SPL metadata with a matching
 case-sensitive mint under `blockchains/solana/assets/<mint>/info.json`.
@@ -28,12 +50,12 @@ pin. Its mints, programs, decimals, default and verified flags come from the
 Devnet catalog, never from mainnet discovery or an artwork URL. Both records
 must match the signer and sequence of `networks:chains`.
 
-For manual preparation only, append `--solana-mainnet-v1` to the command
+For local mainnet preparation, append `--solana-mainnet-v1` to the command
 above. The pinned curated checkout must contain `catalog/solana.mainnet.json`.
 Its `network` and `assets` are the two complete reviewed payloads. Missing
 or invalid input fails preparation; no bundled defaults are merged. Neither
-switch is accepted by the signing command or GitHub Actions. Preparation
-does not activate mainnet or authorize swaps.
+CLI switch is accepted by the signing command or inside GitHub Actions.
+The workflow uses the separate change-review input described above.
 
 The full genesis hash and native SOL units identify the cluster. Review
 public HTTPS RPC and explorer endpoints (one `{hash}` outside the origin)

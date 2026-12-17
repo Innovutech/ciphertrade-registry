@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
-import { MetadataVerifier, metadataDigest, isSolanaScope, assertSolanaMainnetSection, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
-import { assertSolanaPublication, preparedDigest, validatePublicationCandidates, type Candidate, type PreparedPublication } from './publisher.ts';
+import { MetadataVerifier, metadataDigest, isSolanaScope, SOLANA_MAINNET_SCOPE, assertSolanaMainnetSection, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
+import { assertSolanaPublication, importSolanaSources, preparedDigest, validatePublicationCandidates, type Candidate, type ImportOptions, type PreparedPublication } from './publisher.ts';
 import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { isConfigurationHistory, verifyConfigurationHistory } from './configurationHistory.ts';
 import { positionPolicyWithdrawals, validatePositionPolicyDescriptor } from './positionPolicyDescriptors.ts';
@@ -49,6 +49,36 @@ export function verifyPrevious(input: Publication, roots: RootKey[], now = Date.
   return { trust: input.trust, records, sequence: [...sequences][0]!, contentDigest: catalogDigest(records.map(row => ({ ...row.statement, payload: row.payload }))) };
 }
 
+// Mints may come and go individually. Each network scope is a separate feed.
+function solanaFeed({ kind, scope }: Pick<Candidate, 'kind' | 'scope'>) {
+  return kind === 'networks' ? scope : kind;
+}
+
+export async function prepareSolanaChanges(
+  prepared: PreparedPublication, previous: VerifiedPublication | null,
+  config: Pick<ImportOptions, 'curatedDirectory' | 'trustWalletDirectory' | 'revisions'>,
+  includeV1: boolean,
+) {
+  const active = new Set(previous?.records.filter(row => isSolanaScope(row.statement.scope))
+    .map(row => solanaFeed(row.statement)));
+  if (!includeV1 && !active.size) return;
+
+  for (const name of ['curated', 'trustWallet'] as const) {
+    if (prepared.sources.find(source => source.name === name)?.revision !== config.revisions[name]) {
+      throw new Error('Solana source revision differs from the prepared catalog');
+    }
+  }
+  const rows = await importSolanaSources(config, includeV1 || active.has(SOLANA_MAINNET_SCOPE));
+  if ((includeV1 || active.has('token')) && !rows.some(row => row.kind === 'token')) {
+    throw new Error('Missing Solana token feed in the pinned Trust Wallet source');
+  }
+  // A routine refresh must not opt an older partial publication into new feeds.
+  for (const row of rows) {
+    if (includeV1 || active.has(solanaFeed(row))) prepared.records.push(row);
+  }
+  prepared.records.sort((a, b) => `${a.kind}:${a.scope}`.localeCompare(`${b.kind}:${b.scope}`, 'en'));
+}
+
 export function finalizePublication(options: {
   mode: 'changes' | 'renewal'; previous: VerifiedPublication | null;
   reviewed?: PreparedPublication; approvedDigest?: string;
@@ -81,10 +111,8 @@ export function finalizePublication(options: {
     if (!reviewed || !options.approvedDigest || preparedDigest(reviewed) !== options.approvedDigest) throw new Error('Reviewed snapshot changed');
     if (reviewed.baseDigest === undefined || reviewed.baseDigest !== (previous?.contentDigest ?? null)) throw new Error('Reviewed catalog base was superseded; review again');
     records = reviewed.records;
-    // Mainnet mints can change individually; each network scope is a separate feed.
-    const feed = ({ kind, scope }: Pick<Candidate, 'kind' | 'scope'>) => kind === 'networks' ? scope : kind;
-    const feeds = new Set(records.filter(row => isSolanaScope(row.scope)).map(feed));
-    if (previous?.records.some(({ statement }) => isSolanaScope(statement.scope) && !feeds.has(feed(statement)))) {
+    const feeds = new Set(records.filter(row => isSolanaScope(row.scope)).map(solanaFeed));
+    if (previous?.records.some(({ statement }) => isSolanaScope(statement.scope) && !feeds.has(solanaFeed(statement)))) {
       throw new Error('Missing previously published Solana coverage; preserve all previously prepared Solana sections');
     }
     if (positionPolicyWithdrawals(records, previous).length) throw new Error('Missing reviewed empty position policy descriptor');

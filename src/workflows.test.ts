@@ -45,6 +45,20 @@ test('change approval and renewal are independent entry points with one serializ
   assert.match(publish, /needs\.publish\.outputs\.sequence/);
 });
 
+test('only a manual change review can request new Solana feeds, before the digest is bound', async () => {
+  const read = (file: string) => fs.readFile(new URL('../' + file, import.meta.url), 'utf8');
+  const publish = await read('.github/workflows/publish.yml');
+  assert.match(publish, /workflow_dispatch:\s+inputs:\s+include_solana_v1:\s+description: [^\n]+\s+type: boolean\s+default: false/);
+  assert.match(publish, /INCLUDE_SOLANA_V1: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.include_solana_v1 \}\}/);
+  assert.equal(publish.match(/INCLUDE_SOLANA_V1/g)?.length, 1);
+  for (const name of ['renew', 'sign-publication']) {
+    assert.doesNotMatch(await read(`.github/workflows/${name}.yml`), /include_solana_v1|--solana/i);
+  }
+  const script = await read('scripts/workflow.mjs');
+  const digest = script.slice(script.indexOf("mode === 'digest'"), script.indexOf("mode === 'finalize'"));
+  assert.match(digest, /await latestPublication\([\s\S]*await prepareSolanaChanges\(prepared, previous, [^\n]+INCLUDE_SOLANA_V1 === 'true'\);[\s\S]*preparedDigest\(prepared\)/);
+});
+
 test('reusable signing explicitly declares its secret without inheriting unrelated secrets', async () => {
   const read = (name: string) => fs.readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
   const sign = await read('sign-publication');

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { ethers } from 'ethers';
 import { metadataDigest, signatureDigest, SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
   SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
@@ -7,7 +10,7 @@ import { metadataDigest, signatureDigest, SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SO
 import { artifactJson, encodeSignedPart, decodeSignedPart, decodePrepared, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { publicationReport, renderPublicationReview } from './publicationReport.ts';
 import { signTrust, signPublication, preparedDigest, compactPublication, type PreparedPublication } from './publisher.ts';
-import { verifyPrevious, finalizePublication, catalogDigest } from './publicationLifecycle.ts';
+import { verifyPrevious, finalizePublication, catalogDigest, prepareSolanaChanges } from './publicationLifecycle.ts';
 import { emptyConfigurationFixture } from './configurationFixtures.ts';
 import { positionPolicyWithdrawals } from './positionPolicyDescriptors.ts';
 
@@ -36,6 +39,62 @@ const solana = [
 const mixed: PreparedPublication = { ...prepared, records: [...prepared.records, ...solana] };
 const signingKeys = { token: key.privateKey, configuration: configurationKey.privateKey };
 const publishMixed = (snapshot = mixed) => compactPublication(signPublication(snapshot, preparedDigest(snapshot), trust(), roots, signingKeys));
+
+test('only explicit review adds Solana feeds; routine updates follow the authenticated release', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solana-review-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { curatedDirectory: root, trustWalletDirectory: root,
+    revisions: { curated: 'b'.repeat(40), trustWallet: spl.revision } };
+  const snapshot = (base: ReturnType<typeof previous> | null) => ({
+    ...prepared, baseDigest: base?.contentDigest ?? null, records: [...prepared.records],
+    sources: Object.entries(config.revisions).map(([name, revision]) => ({ name, revision })),
+  });
+  const legacy = previous();
+  for (const base of [legacy, null]) {
+    const batch = snapshot(base);
+    await prepareSolanaChanges(batch, base, config, false);
+    assert.deepEqual(batch, snapshot(base));
+  }
+  const asset = path.join(root, 'blockchains/solana/assets', mint);
+  await fs.mkdir(asset, { recursive: true });
+  const info = path.join(asset, 'info.json');
+  const token = { type: 'SPL', id: mint, symbol: 'TEST', decimals: 6, status: 'active' };
+  await fs.writeFile(info, JSON.stringify(token));
+  const partial = verifyPrevious(publishMixed(), roots, now);
+  const older = snapshot(partial);
+  await prepareSolanaChanges(older, partial, config, false);
+  assert.deepEqual(older.records.filter(row => row.scope.startsWith('solana:')).map(row => row.scope),
+    [SOLANA_DEVNET_SCOPE, solanaTokenScope(mint)]);
+  await assert.rejects(prepareSolanaChanges(snapshot(legacy), legacy, config, true), /ENOENT/);
+  await fs.writeFile(path.join(root, 'solana.mainnet.json'), JSON.stringify({
+    network: SOLANA_MAINNET, assets: SOLANA_MAINNET_ASSETS,
+  }));
+  const reviewed = snapshot(legacy);
+  await prepareSolanaChanges(reviewed, legacy, config, true);
+  const approvedDigest = preparedDigest(reviewed);
+  assert.notEqual(approvedDigest, preparedDigest(snapshot(legacy)));
+  const options = { roots, trust: trust(), now };
+  const next = finalizePublication({ ...options, mode: 'changes', previous: legacy, reviewed, approvedDigest });
+  const active = verifyPrevious(publishMixed(next), roots, now);
+  const unchanged = snapshot(active);
+  await prepareSolanaChanges(unchanged, active, config, false);
+  assert.deepEqual(unchanged.records, reviewed.records);
+  assert.deepEqual(publicationReport(unchanged, active).changed, []);
+  await fs.writeFile(info, JSON.stringify({ ...token, status: 'spam' }));
+  const updated = snapshot(active);
+  await prepareSolanaChanges(updated, active, config, false);
+  const report = publicationReport(updated, active);
+  assert.deepEqual(report.changed, ['token:' + solanaTokenScope(mint)]);
+  assert.deepEqual(report.removed, []);
+  assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: active,
+    reviewed: updated, approvedDigest }), /Reviewed snapshot changed/);
+  await assert.rejects(prepareSolanaChanges(snapshot(active), active,
+    { ...config, revisions: { ...config.revisions, trustWallet: 'c'.repeat(40) } }, false), /source revision/);
+  await fs.unlink(info);
+  await assert.rejects(prepareSolanaChanges(snapshot(active), active, config, false), /token feed/);
+  const renewal = finalizePublication({ ...options, mode: 'renewal', previous: active });
+  assert.equal(verifyPrevious(publishMixed(renewal), roots, now).contentDigest, active.contentDigest);
+});
 
 test('Solana additions, scoped signing, final partition and renewal bind the same flat catalog', () => {
   const legacy = compactPublication(publication());
