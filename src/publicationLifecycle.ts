@@ -1,11 +1,17 @@
 import { ethers } from 'ethers';
-import { MetadataVerifier, metadataDigest, validateConfigurationPublication, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
-import { preparedDigest, type Candidate, type PreparedPublication } from './publisher.ts';
+import { MetadataVerifier, metadataDigest, isSolanaScope, SOLANA_MAINNET_SCOPE, assertSolanaMainnetSection, type RootKey, type SignedTrust, type SignedRecord, type Evidence } from './protocol.ts';
+import { assertSolanaPublication, importSolanaSources, preparedDigest, validatePublicationCandidates, type Candidate, type ImportOptions, type PreparedPublication } from './publisher.ts';
+import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { isConfigurationHistory, verifyConfigurationHistory } from './configurationHistory.ts';
 import { positionPolicyWithdrawals, validatePositionPolicyDescriptor } from './positionPolicyDescriptors.ts';
 import { PUBLICATION_LIFETIME } from './publicationValidity.ts';
 
-export type Publication = { schema: 1; trust: SignedTrust; documents?: Record<string, unknown>; records: (Evidence & { payload?: unknown; payloadRef?: string })[] };
+export type Publication = {
+  schema: 1; trust: SignedTrust; documents?: Record<string, unknown>;
+  records: (Evidence & { payload?: unknown; payloadRef?: string })[];
+  solanaV1?: SignedRecord[];
+  solanaMainnetV1?: SignedRecord[];
+};
 export type VerifiedPublication = { trust: SignedTrust; records: SignedRecord[]; sequence: number; contentDigest: string };
 
 export function catalogDigest(records: Candidate[]): string {
@@ -14,12 +20,18 @@ export function catalogDigest(records: Candidate[]): string {
 }
 
 export function verifyPrevious(input: Publication, roots: RootKey[], now = Date.now()): VerifiedPublication {
-  if (input?.schema !== 1 || !Array.isArray(input.records) || !input.records.length || input.records.length > 100000) throw new Error('Invalid previous publication');
+  if (input?.schema !== 1 || !Array.isArray(input.records) || !input.records.length
+    || (Object.hasOwn(input, 'solanaV1') && !Array.isArray(input.solanaV1))
+    || (Object.hasOwn(input, 'solanaMainnetV1') && !Array.isArray(input.solanaMainnetV1))
+    || input.records.length + (input.solanaV1?.length ?? 0) + (input.solanaMainnetV1?.length ?? 0) > MAX_PUBLICATION_RECORDS) throw new Error('Invalid previous publication');
+  if (input.records.some(row => isSolanaScope(row.statement.scope))) throw new Error('Misplaced Solana record');
+  assertSolanaPublication(input.records, input.solanaV1 ?? []);
+  if (input.solanaMainnetV1) assertSolanaMainnetSection(input.records, input.solanaMainnetV1);
   const verifier = new MetadataVerifier(roots);
   verifier.acceptTrust(input.trust, Math.min(now, input.trust.payload.issuedAt));
   const scopes = new Set<string>();
   const sequences = new Set<number>();
-  const records = input.records.map(row => {
+  const records = input.records.concat(input.solanaV1 ?? [], input.solanaMainnetV1 ?? []).map(row => {
     if (row.statement.issuedAt > now + 60000) throw new Error('Future publication');
     if (row.payloadRef && (row.payloadRef !== row.statement.digest || !input.documents || !Object.hasOwn(input.documents, row.payloadRef))) throw new Error('Invalid previous document reference');
     const payload = row.payloadRef ? input.documents![row.payloadRef] : row.payload;
@@ -37,6 +49,36 @@ export function verifyPrevious(input: Publication, roots: RootKey[], now = Date.
   return { trust: input.trust, records, sequence: [...sequences][0]!, contentDigest: catalogDigest(records.map(row => ({ ...row.statement, payload: row.payload }))) };
 }
 
+// Mints may come and go individually. Each network scope is a separate feed.
+function solanaFeed({ kind, scope }: Pick<Candidate, 'kind' | 'scope'>) {
+  return kind === 'networks' ? scope : kind;
+}
+
+export async function prepareSolanaChanges(
+  prepared: PreparedPublication, previous: VerifiedPublication | null,
+  config: Pick<ImportOptions, 'curatedDirectory' | 'trustWalletDirectory' | 'revisions'>,
+  includeV1: boolean,
+) {
+  const active = new Set(previous?.records.filter(row => isSolanaScope(row.statement.scope))
+    .map(row => solanaFeed(row.statement)));
+  if (!includeV1 && !active.size) return;
+
+  for (const name of ['curated', 'trustWallet'] as const) {
+    if (prepared.sources.find(source => source.name === name)?.revision !== config.revisions[name]) {
+      throw new Error('Solana source revision differs from the prepared catalog');
+    }
+  }
+  const rows = await importSolanaSources(config, includeV1 || active.has(SOLANA_MAINNET_SCOPE));
+  if ((includeV1 || active.has('token')) && !rows.some(row => row.kind === 'token')) {
+    throw new Error('Missing Solana token feed in the pinned Trust Wallet source');
+  }
+  // A routine refresh must not opt an older partial publication into new feeds.
+  for (const row of rows) {
+    if (includeV1 || active.has(solanaFeed(row))) prepared.records.push(row);
+  }
+  prepared.records.sort((a, b) => `${a.kind}:${a.scope}`.localeCompare(`${b.kind}:${b.scope}`, 'en'));
+}
+
 export function finalizePublication(options: {
   mode: 'changes' | 'renewal'; previous: VerifiedPublication | null;
   reviewed?: PreparedPublication; approvedDigest?: string;
@@ -45,7 +87,10 @@ export function finalizePublication(options: {
   const { mode, previous, trust, roots } = options;
   const now = options.now ?? Date.now();
   const verifier = new MetadataVerifier(roots);
-  if (previous) verifier.acceptTrust(previous.trust, previous.trust.payload.issuedAt);
+  if (previous) {
+    assertFlatArtifact(previous);
+    verifier.acceptTrust(previous.trust, previous.trust.payload.issuedAt);
+  }
   verifier.acceptTrust(trust, now);
   let records: Candidate[];
   let sources: PreparedPublication['sources'];
@@ -66,11 +111,14 @@ export function finalizePublication(options: {
     if (!reviewed || !options.approvedDigest || preparedDigest(reviewed) !== options.approvedDigest) throw new Error('Reviewed snapshot changed');
     if (reviewed.baseDigest === undefined || reviewed.baseDigest !== (previous?.contentDigest ?? null)) throw new Error('Reviewed catalog base was superseded; review again');
     records = reviewed.records;
+    const feeds = new Set(records.filter(row => isSolanaScope(row.scope)).map(solanaFeed));
+    if (previous?.records.some(({ statement }) => isSolanaScope(statement.scope) && !feeds.has(solanaFeed(statement)))) {
+      throw new Error('Missing previously published Solana coverage; preserve all previously prepared Solana sections');
+    }
     if (positionPolicyWithdrawals(records, previous).length) throw new Error('Missing reviewed empty position policy descriptor');
     sources = reviewed.sources;
   } else throw new Error('Unsupported publication mode');
-  validateConfigurationPublication(records);
-  records.forEach(validatePositionPolicyDescriptor);
+  validatePublicationCandidates(records);
   const sequence = Math.max(now, (previous?.sequence ?? 0) + 1);
   if (!Number.isSafeInteger(sequence) || sequence <= 0) throw new Error('Invalid publication sequence');
   const expiresAt = Math.min(now + PUBLICATION_LIFETIME, trust.payload.expiresAt ?? Infinity);

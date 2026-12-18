@@ -10,6 +10,78 @@ Signed public configuration, token metadata and ERC-7730 Clear Signing descripto
 Sources include CipherTrade's curated catalog, Trust Wallet assets and the ERC-7730 registry.
 External token metadata does not grant verified status.
 
+## Solana v1 change review
+
+For first inclusion, run **Publish signed metadata** manually on `main`
+and check **Review first inclusion of Solana v1** (`include_solana_v1`).
+The checkbox defaults to off. A push, a scheduled run or an unchecked
+dispatch cannot add a new Solana feed. After the first approved release,
+these runs refresh the already published feeds from the pinned checkouts.
+Leaving the box unchecked does not remove existing coverage. If a later
+run supersedes the first unapproved review, dispatch again with the box
+checked.
+
+The digest step authenticates the previous release, then adds the requested
+network, asset and SPL records to the same snapshot as EVM. It checks the
+curated and Trust Wallet revisions and rejects an empty requested SPL feed.
+Review the **entire** batch, including unrelated changes, through
+`metadata-review`. Check the RPC and genesis, default mints, spam conflicts,
+and reader compatibility before approving. Dispatch is not approval.
+Role signing and renewal do not read this input or re-import sources.
+Renewal reissues only the authentic last release. No wallet feature switch
+or swap route is enabled by this workflow.
+
+### Local preparation
+
+`node src/cli.ts prepare work/config.json work/prepared.json --solana-v1`
+opts in locally. Running the local preparation command without flags still
+omits Solana.
+Use a Trust Wallet checkout matching the 40-character commit in
+`revisions.trustWallet`. The importer reads only SPL metadata with a matching
+case-sensitive mint under `blockchains/solana/assets/<mint>/info.json`.
+Accepted statuses are `active`, `abandoned` and `spam`; only the last sets
+`spam: true`. Optional PNG URLs are pinned to that commit and mint. No
+classification or mainnet RPC configuration is inferred.
+
+The same flag includes two `networks` records from the protocol:
+`solana:v1:devnet` (configuration) and `solana:v1:devnet:assets` (native SOL
+and the reviewed Devnet token list). The catalog uses the bootstrap artwork
+pin. Its mints, programs, decimals, default and verified flags come from the
+Devnet catalog, never from mainnet discovery or an artwork URL. Both records
+must match the signer and sequence of `networks:chains`.
+
+For local mainnet preparation, append `--solana-mainnet-v1` to the command
+above. The pinned curated checkout must contain `catalog/solana.mainnet.json`.
+Its `network` and `assets` are the two complete reviewed payloads. Missing
+or invalid input fails preparation; no bundled defaults are merged. Neither
+CLI switch is accepted by the signing command or inside GitHub Actions.
+The workflow uses the separate change-review input described above.
+
+The full genesis hash and native SOL units identify the cluster. Review
+public HTTPS RPC and explorer endpoints (one `{hash}` outside the origin)
+and verify the RPC genesis before use. Review each mint, token program and
+decimals against chain data independently. Use exact-case mint-specific
+Trust Wallet artwork URLs pinned to a commit. Only verified entries may be
+defaults or carry a market ID. The separate Trust Wallet mint feed never
+sets these fields; flagged conflicts appear in the review. The catalog can
+replace or remove entries, including all SPL defaults, without changing
+the scope or affecting mint discovery.
+
+All Solana rows stay in the flat review and role-signing inputs. Only the
+final release separates the optional mainnet configuration pair into inline
+`solanaMainnetV1` records alongside the unchanged `solanaV1` section. The
+pair must match the signer, sequence and lifetime of `networks:chains`.
+Individual mainnet tokens
+match a legacy token signer and sequence. The combined limits remain 100,000
+records and 64 MiB per artifact. Each mainnet response, including the signed
+record envelope, must fit the client's 192 KiB budget. Upgrade full-release
+readers and clients that still require the original exact mainnet values
+before changing those values. Renewals preserve the authenticated snapshot, including older
+publications without assets. A later change review can remove individual
+mainnet mints, but cannot drop the entire mainnet token feed or either
+previously published Devnet scope or mainnet configuration pair. Devnet
+assets require the Devnet configuration.
+
 ## dApp directory
 
 `catalog/dapps.json` is a separate curated directory. Preparation discovers PNG

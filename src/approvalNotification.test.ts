@@ -46,6 +46,13 @@ test('an approval issue contains the exact digest, changes and reviewer notifica
   assert.ok(issue.body.includes('\\u0040outsider'));
 });
 
+test('the first mainnet publication is called out on the approval issue, not on normal updates', async () => {
+  const first = await notifyApproval(fixture().api, context, { ...report, added: ['networks:solana:v1:mainnet'] }, reviewers);
+  assert.match(first.body, /First Solana mainnet publication/);
+  const next = await notifyApproval(fixture().api, context, { ...report, changed: ['networks:solana:v1:mainnet'] }, reviewers);
+  assert.doesNotMatch(next.body, /First Solana mainnet publication/);
+});
+
 test('a newer batch reuses one issue, reopens it and posts a fresh notification; retries do not duplicate it', async () => {
   const f = fixture();
   await notifyApproval(f.api, context, report, reviewers);

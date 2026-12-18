@@ -47,6 +47,9 @@ function bodyFor(context, report, state) {
     `**Changes:** ${counts(report)}. **Records:** ${report.recordCount}.`,
     `**Exact logo URL edits:** ${report.summary.logoUrlsChanged}. **Curated spam conflicts:** ${report.spamConflicts.length}.`, '',
     `**Snapshot digest:** \`${digest}\``, ''];
+  if (report.added.includes('networks:solana:v1:mainnet')) {
+    lines.push('**First Solana mainnet publication.** Check the network, default mints and reader compatibility before approval. This does not enable swaps.', '');
+  }
   if (Number.isSafeInteger(baseline) && baseline > 0) lines.push(`Compared with [metadata-${baseline}](https://github.com/${repository}/releases/tag/metadata-${baseline}).`, '');
   if (report.capacity?.largestDescriptorBytes >= report.capacity?.recordLimitBytes * 0.9) lines.push(`**Descriptor capacity:** ${report.capacity.largestDescriptorBytes} / ${report.capacity.recordLimitBytes} bytes for the largest document. Future growth beyond this per-record bound requires attention.`, '');
   lines.push('Source comparisons:');

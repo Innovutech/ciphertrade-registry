@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { ethers } from 'ethers';
-import { metadataDigest, signatureDigest, type MetadataKind, type TrustPayload } from './protocol.ts';
+import { metadataDigest, signatureDigest, SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
+  SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
+  solanaTokenScope, type MetadataKind, type TrustPayload } from './protocol.ts';
+import { artifactJson, encodeSignedPart, decodeSignedPart, decodePrepared, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
+import { publicationReport, renderPublicationReview } from './publicationReport.ts';
 import { signTrust, signPublication, preparedDigest, compactPublication, type PreparedPublication } from './publisher.ts';
-import { verifyPrevious, finalizePublication, catalogDigest } from './publicationLifecycle.ts';
+import { verifyPrevious, finalizePublication, catalogDigest, prepareSolanaChanges } from './publicationLifecycle.ts';
 import { emptyConfigurationFixture } from './configurationFixtures.ts';
 import { positionPolicyWithdrawals } from './positionPolicyDescriptors.ts';
 
@@ -22,6 +29,218 @@ const prepared: PreparedPublication = { schema: 1, sequence: 2, issuedAt: now, e
   sources: [{ name: 'fixture', revision: 'a'.repeat(40) }], records: [{ kind: 'token', scope: `1:${payload.address}`, payload }, ...emptyConfigurationFixture()] };
 const publication = () => signPublication(prepared, preparedDigest(prepared), trust(), roots, { token: key.privateKey, configuration: configurationKey.privateKey });
 const previous = () => verifyPrevious(publication(), roots, now);
+
+const mint = ethers.encodeBase58('0x' + 'ab'.repeat(32));
+const spl = { network: 'mainnet', mint, symbol: 'TEST', decimals: 6, spam: true, source: 'trustwallet', revision: 'a'.repeat(40) };
+const solana = [
+  { kind: 'networks' as const, scope: SOLANA_DEVNET_SCOPE, payload: SOLANA_DEVNET },
+  { kind: 'token' as const, scope: solanaTokenScope(mint), payload: spl },
+];
+const mixed: PreparedPublication = { ...prepared, records: [...prepared.records, ...solana] };
+const signingKeys = { token: key.privateKey, configuration: configurationKey.privateKey };
+const publishMixed = (snapshot = mixed) => compactPublication(signPublication(snapshot, preparedDigest(snapshot), trust(), roots, signingKeys));
+
+test('only explicit review adds Solana feeds; routine updates follow the authenticated release', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solana-review-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { curatedDirectory: root, trustWalletDirectory: root,
+    revisions: { curated: 'b'.repeat(40), trustWallet: spl.revision } };
+  const snapshot = (base: ReturnType<typeof previous> | null) => ({
+    ...prepared, baseDigest: base?.contentDigest ?? null, records: [...prepared.records],
+    sources: Object.entries(config.revisions).map(([name, revision]) => ({ name, revision })),
+  });
+  const legacy = previous();
+  for (const base of [legacy, null]) {
+    const batch = snapshot(base);
+    await prepareSolanaChanges(batch, base, config, false);
+    assert.deepEqual(batch, snapshot(base));
+  }
+  const asset = path.join(root, 'blockchains/solana/assets', mint);
+  await fs.mkdir(asset, { recursive: true });
+  const info = path.join(asset, 'info.json');
+  const token = { type: 'SPL', id: mint, symbol: 'TEST', decimals: 6, status: 'active' };
+  await fs.writeFile(info, JSON.stringify(token));
+  const partial = verifyPrevious(publishMixed(), roots, now);
+  const older = snapshot(partial);
+  await prepareSolanaChanges(older, partial, config, false);
+  assert.deepEqual(older.records.filter(row => row.scope.startsWith('solana:')).map(row => row.scope),
+    [SOLANA_DEVNET_SCOPE, solanaTokenScope(mint)]);
+  await assert.rejects(prepareSolanaChanges(snapshot(legacy), legacy, config, true), /ENOENT/);
+  await fs.writeFile(path.join(root, 'solana.mainnet.json'), JSON.stringify({
+    network: SOLANA_MAINNET, assets: SOLANA_MAINNET_ASSETS,
+  }));
+  const reviewed = snapshot(legacy);
+  await prepareSolanaChanges(reviewed, legacy, config, true);
+  const approvedDigest = preparedDigest(reviewed);
+  assert.notEqual(approvedDigest, preparedDigest(snapshot(legacy)));
+  const options = { roots, trust: trust(), now };
+  const next = finalizePublication({ ...options, mode: 'changes', previous: legacy, reviewed, approvedDigest });
+  const active = verifyPrevious(publishMixed(next), roots, now);
+  const unchanged = snapshot(active);
+  await prepareSolanaChanges(unchanged, active, config, false);
+  assert.deepEqual(unchanged.records, reviewed.records);
+  assert.deepEqual(publicationReport(unchanged, active).changed, []);
+  await fs.writeFile(info, JSON.stringify({ ...token, status: 'spam' }));
+  const updated = snapshot(active);
+  await prepareSolanaChanges(updated, active, config, false);
+  const report = publicationReport(updated, active);
+  assert.deepEqual(report.changed, ['token:' + solanaTokenScope(mint)]);
+  assert.deepEqual(report.removed, []);
+  assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: active,
+    reviewed: updated, approvedDigest }), /Reviewed snapshot changed/);
+  await assert.rejects(prepareSolanaChanges(snapshot(active), active,
+    { ...config, revisions: { ...config.revisions, trustWallet: 'c'.repeat(40) } }, false), /source revision/);
+  await fs.unlink(info);
+  await assert.rejects(prepareSolanaChanges(snapshot(active), active, config, false), /token feed/);
+  const renewal = finalizePublication({ ...options, mode: 'renewal', previous: active });
+  assert.equal(verifyPrevious(publishMixed(renewal), roots, now).contentDigest, active.contentDigest);
+});
+
+test('Solana additions, scoped signing, final partition and renewal bind the same flat catalog', () => {
+  const legacy = compactPublication(publication());
+  assert.ok(!Object.hasOwn(legacy, 'solanaV1'));
+  const old = verifyPrevious(legacy, roots, now);
+  const reviewed = { ...mixed, baseDigest: old.contentDigest };
+  const approvedDigest = preparedDigest(reviewed);
+  const report = publicationReport(reviewed, old);
+  assert.deepEqual(report.added, solana.map(row => `${row.kind}:${row.scope}`));
+  assert.match(renderPublicationReview(report, approvedDigest, true), /Solana v1: devnet included; mainnet tokens: 1/);
+  const options = { roots, trust: trust(), now };
+  const next = finalizePublication({ ...options, mode: 'changes', previous: old, reviewed, approvedDigest });
+  const parts = [['token'], ['networks', 'domains']].map(kinds => {
+    const signed = signPublication(next, preparedDigest(next), options.trust, roots, signingKeys, kinds as MetadataKind[]);
+    return decodeSignedPart(JSON.parse(artifactJson(encodeSignedPart(signed))));
+  });
+  const wire = compactPublication({ ...parts[0]!, records: parts.flatMap(part => part.records) });
+  assert.deepEqual(wire.records.map(row => row.statement.scope), legacy.records.map(row => row.statement.scope));
+  assert.deepEqual(wire.solanaV1?.map(row => [row.statement.scope, row.statement.keyId, row.statement.sequence, row.payload]),
+    [[solanaTokenScope(mint), 'token', next.sequence, spl], [SOLANA_DEVNET_SCOPE, 'configuration', next.sequence, SOLANA_DEVNET]]);
+  const baseline = verifyPrevious(JSON.parse(artifactJson(wire)), roots, now + 31 * 86400000);
+  assert.equal(baseline.contentDigest, catalogDigest(next.records));
+  assert.notEqual(baseline.contentDigest, old.contentDigest);
+  const renewed = finalizePublication({ ...options, mode: 'renewal', previous: baseline, now: now + 1 });
+  assert.equal(verifyPrevious(publishMixed(renewed), roots, now).contentDigest, baseline.contentDigest);
+  assert.deepEqual(publicationReport(renewed, baseline).changed, []);
+  const changed = { ...mixed, baseDigest: baseline.contentDigest,
+    records: [...mixed.records.slice(0, -1), { ...solana[1]!, payload: { ...spl, spam: false } }] };
+  assert.deepEqual(publicationReport(changed, baseline).changes[0]?.fields, [{ path: '/spam', before: true, after: false }]);
+  assert.throws(() => signPublication(changed, preparedDigest(renewed), options.trust, roots, signingKeys), /approved digest/);
+  const update = finalizePublication({ ...options, mode: 'changes', previous: baseline, reviewed: changed, approvedDigest: preparedDigest(changed) });
+  assert.equal(verifyPrevious(publishMixed(update), roots, now).contentDigest, catalogDigest(changed.records));
+  for (const remaining of [[], [solana[0]!], [solana[1]!]]) {
+    const dropped = { ...prepared, baseDigest: baseline.contentDigest, records: [...prepared.records, ...remaining] };
+    assert.equal(publicationReport(dropped, baseline).removed.length, 2 - remaining.length);
+    assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: baseline, reviewed: dropped,
+      approvedDigest: preparedDigest(dropped) }), /Solana coverage/);
+  }
+  const revoked = trust({ ...policy, sequence: 2, revokedDigests: [metadataDigest(spl)] });
+  assert.throws(() => finalizePublication({ ...options, mode: 'renewal', previous: baseline, trust: revoked }), /no longer authorized/);
+});
+
+test('mainnet changes preserve separate v1 sections and renew the authenticated catalog, not new defaults', () => {
+  const pair = [
+    { kind: 'networks' as const, scope: SOLANA_MAINNET_SCOPE, payload: SOLANA_MAINNET },
+    { kind: 'networks' as const, scope: SOLANA_MAINNET_ASSETS_SCOPE, payload: SOLANA_MAINNET_ASSETS },
+  ];
+  const old = publishMixed({ ...mixed, records: [...mixed.records, ...pair] });
+  const previous = verifyPrevious(old, roots, now);
+  const options = { roots, trust: trust(), now, previous };
+  const network = { ...SOLANA_MAINNET, rpcUrl: 'https://node.example.org', name: 'Updated Solana' };
+  const assets = { ...SOLANA_MAINNET_ASSETS, tokens: [] };
+  const reviewed = { ...mixed, baseDigest: previous.contentDigest, records: [...mixed.records,
+    { ...pair[0]!, payload: network }, { ...pair[1]!, payload: assets }] };
+  const approvedDigest = preparedDigest(reviewed);
+  const report = publicationReport(reviewed, previous);
+  assert.deepEqual(report.changed, pair.map(row => 'networks:' + row.scope));
+  assert.match(report.notes.join(' '), /curated mints: 0; defaults: 0; verified: 0/);
+  const next = finalizePublication({ ...options, mode: 'changes', reviewed, approvedDigest });
+  const wire = publishMixed(next);
+  assert.deepEqual(wire.records.map(row => row.statement.scope), old.records.map(row => row.statement.scope));
+  assert.deepEqual(wire.solanaV1?.map(row => row.payload), old.solanaV1?.map(row => row.payload));
+  assert.deepEqual(wire.solanaMainnetV1?.map(row => row.payload), [network, assets]);
+  const baseline = verifyPrevious(JSON.parse(artifactJson(wire)), roots, now);
+  const renewed = finalizePublication({ ...options, mode: 'renewal', previous: baseline, now: now + 1 });
+  assert.equal(verifyPrevious(publishMixed(renewed), roots, now).contentDigest, baseline.contentDigest);
+  const dropped = { ...mixed, baseDigest: baseline.contentDigest };
+  assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: baseline, reviewed: dropped,
+    approvedDigest: preparedDigest(dropped) }), /Solana coverage/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaMainnetV1: old.solanaMainnetV1 }, roots, now), /Invalid Solana mainnet/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaMainnetV1: wire.solanaMainnetV1!.map(row =>
+    row.statement.scope === SOLANA_MAINNET_SCOPE ? { ...row, payload: SOLANA_MAINNET } : row) }, roots, now), /mismatched/);
+});
+
+test('Devnet assets upgrade a v1 publication without changing legacy renewal or allowing a later downgrade', () => {
+  const previous = verifyPrevious(publishMixed(), roots, now);
+  const options = { roots, trust: trust(), now, previous };
+  assert.deepEqual(finalizePublication({ ...options, mode: 'renewal' }).records, mixed.records);
+  const assets = { kind: 'networks' as const, scope: SOLANA_DEVNET_ASSETS_SCOPE, payload: SOLANA_DEVNET_ASSETS };
+  const reviewed = { ...mixed, baseDigest: previous.contentDigest, records: [...mixed.records, assets] };
+  const approvedDigest = preparedDigest(reviewed);
+  const report = publicationReport(reviewed, previous);
+  assert.deepEqual(report.additions, [{ id: 'networks:solana:v1:devnet:assets', after: SOLANA_DEVNET_ASSETS }]);
+  assert.match(renderPublicationReview(report, approvedDigest, true), /devnet assets: included; devnet tokens: 1/);
+  const next = finalizePublication({ ...options, mode: 'changes', reviewed, approvedDigest });
+  const wire = publishMixed(next);
+  assert.ok(wire.records.every(row => row.statement.scope !== assets.scope));
+  const catalog = wire.solanaV1!.find(row => row.statement.scope === assets.scope)!;
+  assert.equal(catalog.statement.kind, 'networks');
+  assert.equal(catalog.statement.keyId, 'configuration');
+  assert.equal(catalog.statement.sequence, next.sequence);
+  assert.deepEqual(catalog.payload, assets.payload);
+  const baseline = verifyPrevious(JSON.parse(artifactJson(wire)), roots, now);
+  const renewed = finalizePublication({ ...options, mode: 'renewal', previous: baseline, now: now + 1 });
+  assert.equal(verifyPrevious(publishMixed(renewed), roots, now).contentDigest, catalogDigest(next.records));
+  const dropped = { ...mixed, baseDigest: baseline.contentDigest };
+  assert.deepEqual(publicationReport(dropped, baseline).removed, ['networks:' + assets.scope]);
+  assert.throws(() => finalizePublication({ ...options, mode: 'changes', previous: baseline, reviewed: dropped,
+    approvedDigest: preparedDigest(dropped) }), /Solana coverage/);
+  assert.throws(() => publishMixed({ ...prepared, records: [...prepared.records, assets] }), /Missing Solana Devnet network/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaV1: [catalog] }, roots, now), /Missing Solana Devnet network/);
+  const other = new ethers.SigningKey('0x' + '77'.repeat(32));
+  const extended = trust({ ...policy, keys: [...policy.keys, { ...policy.keys[1]!, id: 'alternate', publicKey: other.compressedPublicKey }] });
+  const alternate = <T extends typeof catalog | (typeof wire.records)[number]>(row: T) => {
+    const statement = { ...row.statement, keyId: 'alternate' };
+    return { ...row, statement, signature: other.sign(signatureDigest('record', statement)).compactSerialized };
+  };
+  // An unrelated legacy networks proof from this key must not authorize the catalog.
+  const records = wire.records.map(row => row.statement.scope === 'tokens:1' ? alternate(row) : row);
+  const solanaV1 = wire.solanaV1!.map(row => row === catalog ? alternate(row) : row);
+  assert.throws(() => verifyPrevious({ ...wire, records, solanaV1, trust: extended }, roots, now), /signer or sequence/);
+});
+
+test('Solana payloads cannot change identity, source, pinned logo, badge policy or devnet configuration', () => {
+  const token = solana[1]!;
+  const logo = `https://raw.githubusercontent.com/trustwallet/assets/${spl.revision}/blockchains/solana/assets/${mint}/logo.png`;
+  for (const row of [
+    { ...solana[0]!, payload: { ...SOLANA_DEVNET, rpcUrl: 'https://other.example.com' } },
+    { ...token, kind: 'classification' as const }, { ...token, scope: 'solana:v2:mainnet:' + mint },
+    ...[{ mint: mint.toLowerCase() }, { network: 'devnet' }, { verified: true }, { badge: 'official' }, { source: 'ciphertrade' },
+      { spam: 'false' }, { logoUrl: logo + '?v=1' }, { logoUrl: logo.replace(spl.revision, 'b'.repeat(40)) },
+      { logoUrl: logo.replace(mint, mint.toLowerCase()) }].map(fields => ({ ...token, payload: { ...spl, ...fields } })),
+  ]) {
+    const invalid = { ...prepared, records: [...prepared.records, row] };
+    assert.throws(() => publishMixed(invalid));
+  }
+});
+
+test('Solana wire validation rejects misplaced, detached, oversized and mismatched proofs', () => {
+  const wire = publishMixed();
+  const [devnet, token] = wire.solanaV1!;
+  const invalid = (solanaV1: unknown) => assert.throws(() => verifyPrevious({ ...wire, solanaV1 } as typeof wire, roots, now));
+  for (const rows of [null, {}, [wire.records[0]], [devnet, devnet], [{ ...token, payloadRef: token!.statement.digest }],
+    [{ ...token, payload: { ...spl, decimals: 9 } }], [{ ...token, signature: devnet!.signature }]]) invalid(rows);
+  assert.throws(() => verifyPrevious({ ...wire, records: [...wire.records, token!] }, roots, now), /Misplaced/);
+  assert.throws(() => verifyPrevious({ ...wire, solanaV1: Array(MAX_PUBLICATION_RECORDS).fill(token) }, roots, now), /Invalid previous/);
+  assert.throws(() => decodePrepared({ ...prepared, solanaV1: solana }), /single bounded/);
+  assert.throws(() => decodeSignedPart(wire), /single bounded/);
+  const other = new ethers.SigningKey('0x' + '77'.repeat(32));
+  const extended = trust({ ...policy, keys: [...policy.keys, { ...policy.keys[0]!, id: 'alternate', publicKey: other.compressedPublicKey }] });
+  for (const [signer, changes] of [[other, { keyId: 'alternate' }], [key, { sequence: prepared.sequence + 1 }]] as const) {
+    const statement = { ...token!.statement, ...changes };
+    const signed = { ...token!, statement, signature: signer.sign(signatureDigest('record', statement)).compactSerialized };
+    assert.throws(() => verifyPrevious({ ...wire, trust: extended, solanaV1: [devnet!, signed] }, roots, now), /signer or sequence/);
+  }
+});
 
 function legacyPublication() {
   const sign = (kind: MetadataKind, scope: string, payload: unknown) => {

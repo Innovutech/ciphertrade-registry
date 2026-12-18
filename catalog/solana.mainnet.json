@@ -1,0 +1,34 @@
+{
+  "network": {
+    "network": "mainnet",
+    "name": "Solana",
+    "nativeSymbol": "SOL",
+    "decimals": 9,
+    "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "rpcUrl": "https://api.mainnet.solana.com",
+    "explorerTxUrl": "https://explorer.solana.com/tx/{hash}"
+  },
+  "assets": {
+    "network": "mainnet",
+    "native": {
+      "symbol": "SOL",
+      "name": "Solana",
+      "isVerified": true,
+      "cgCoinId": "solana",
+      "logoUrl": "https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/info/logo.png"
+    },
+    "tokens": [
+      {
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "symbol": "USDC",
+        "name": "USD Coin",
+        "decimals": 6,
+        "isDefault": true,
+        "isVerified": true,
+        "cgCoinId": "usd-coin",
+        "logoUrl": "https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/assets/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png"
+      }
+    ]
+  }
+}
