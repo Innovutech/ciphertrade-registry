@@ -14,6 +14,7 @@
       "symbol": "SOL",
       "name": "Solana",
       "isVerified": true,
+      "verification": "official",
       "cgCoinId": "solana",
       "logoUrl": "https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/info/logo.png"
     },
@@ -26,6 +27,7 @@
         "decimals": 6,
         "isDefault": true,
         "isVerified": true,
+        "verification": "official",
         "cgCoinId": "usd-coin",
         "logoUrl": "https://raw.githubusercontent.com/trustwallet/assets/04e1900b79acf8cfd753b89d8f8122f6e8051500/blockchains/solana/assets/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png"
       }

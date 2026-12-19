@@ -46,6 +46,17 @@ test('an approval issue contains the exact digest, changes and reviewer notifica
   assert.ok(issue.body.includes('\\u0040outsider'));
 });
 
+test('Jupiter source digests appear without pretending to be git revisions', async () => {
+  const notify = (revision: string) => notifyApproval(fixture().api, context, {
+    ...report, sources: [...report.sources, { name: 'jupiter', revision }],
+  }, reviewers);
+  const digest = 'd'.repeat(64);
+  const issue = await notify(digest);
+  assert.ok(issue.body.includes(digest));
+  assert.match(issue.body, /Jupiter verified.*reader compatibility/);
+  await assert.rejects(notify('d'.repeat(40)), /Invalid notification source/);
+});
+
 test('the first mainnet publication is called out on the approval issue, not on normal updates', async () => {
   const first = await notifyApproval(fixture().api, context, { ...report, added: ['networks:solana:v1:mainnet'] }, reviewers);
   assert.match(first.body, /First Solana mainnet publication/);

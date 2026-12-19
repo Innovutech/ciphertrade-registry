@@ -6,17 +6,20 @@ import type { MetadataKind, RootKey, SignedTrust } from './protocol.ts';
 import { importConfigurationSources } from './configuration.ts';
 import { validatePublicNetworkPayload } from './protocol.ts';
 import { importDappSources } from './dapps.ts';
+import { importJupiter } from './jupiter.ts';
 import { artifactJson, encodePrepared, decodePrepared, encodeSignedPart } from './publicationArtifacts.ts';
 
 const { values, positionals: [command, configFile, output = 'work/prepared.json', ...extra] } = parseArgs({
-  allowPositionals: true, options: { 'solana-v1': { type: 'boolean' }, 'solana-mainnet-v1': { type: 'boolean' } },
+  allowPositionals: true, options: { 'solana-v1': { type: 'boolean' }, 'solana-mainnet-v1': { type: 'boolean' },
+    'jupiter-verified': { type: 'boolean' } },
 });
 const solana = values['solana-v1'];
 const mainnet = values['solana-mainnet-v1'];
+const jupiter = values['jupiter-verified'];
 if (!configFile || !['prepare', 'sign'].includes(command ?? '') || extra.length
-  || (mainnet && !solana)
+  || (mainnet && !solana) || (jupiter && !mainnet)
   || (solana && (command !== 'prepare' || process.env.GITHUB_ACTIONS === 'true'))) {
-  throw new Error('Usage: node src/cli.ts prepare|sign <config.json> [output.json] [--solana-v1 [--solana-mainnet-v1] (local prepare only)]');
+  throw new Error('Usage: node src/cli.ts prepare|sign <config.json> [output.json] [--solana-v1 [--solana-mainnet-v1 [--jupiter-verified]] (local prepare only)]');
 }
 const config = JSON.parse(await fs.readFile(configFile, 'utf8')) as ImportOptions & {
   sequence: number; issuedAt: number; expiresAt: number;
@@ -28,8 +31,15 @@ if (command === 'prepare') {
   if (!config.networks || !config.domains) throw new Error('Preparation requires complete public configuration');
   validatePublicNetworkPayload(config.networks);
   const records = await importTokenSources({ ...config, chains: config.networks });
+  const sources = Object.entries(config.revisions).map(([name, revision]) => ({ name, revision }));
   if (solana) {
-    const rows = await importSolanaSources(config, mainnet);
+    let rows = await importSolanaSources(config, mainnet);
+    if (jupiter) {
+      if (!rows.some(row => row.kind === 'token')) throw new Error('Missing Solana token feed in the pinned Trust Wallet source');
+      const imported = await importJupiter(rows, []);
+      rows = imported.records;
+      sources.push(imported.source);
+    }
     for (const row of rows) records.push(row);
   }
   const dapps = await importDappSources(config);
@@ -41,7 +51,7 @@ if (command === 'prepare') {
   records.sort((a, b) => `${a.kind}:${a.scope}`.localeCompare(`${b.kind}:${b.scope}`, 'en'));
   const prepared: PreparedPublication = {
     schema: 1, sequence: config.sequence, issuedAt: config.issuedAt, expiresAt: config.expiresAt,
-    sources: Object.entries(config.revisions).map(([name, revision]) => ({ name, revision })), records,
+    sources, records,
   };
   await fs.writeFile(output, artifactJson(encodePrepared(prepared)));
   console.log(JSON.stringify({ records: records.length, approvedDigest: preparedDigest(prepared) }));

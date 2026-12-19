@@ -17,7 +17,8 @@ test('legacy signing provenance is accepted only when the complete catalog match
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-review-context-'));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   // The helper's relative work paths stay inside this test's temporary workspace.
-  const sources = [{ name: 'registry', revision: newRevision }];
+  const sources = [...['registry', 'trustWallet', 'curated'].map(name => ({ name, revision: newRevision })),
+    { name: 'jupiter', revision: 'c'.repeat(64) }];
   const originalDirectory = process.cwd();
   process.chdir(temp);
   try {

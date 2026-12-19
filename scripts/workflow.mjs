@@ -28,7 +28,8 @@ if (mode === 'prepare') {
   const { publicationReport, renderPublicationReview } = await import('../src/publicationReport.ts');
   const { publicationReviewContext } = await import('./publication-review.mjs');
   const previous = await latestPublication((await json('trust/roots.json')).keys);
-  await prepareSolanaChanges(prepared, previous, await json('work/config.json'), process.env.INCLUDE_SOLANA_V1 === 'true');
+  await prepareSolanaChanges(prepared, previous, await json('work/config.json'),
+    process.env.INCLUDE_SOLANA_V1 === 'true', process.env.INCLUDE_JUPITER_VERIFIED === 'true');
   const { positionPolicyWithdrawals } = await import('../src/positionPolicyDescriptors.ts');
   prepared.records.push(...positionPolicyWithdrawals(prepared.records, previous));
   prepared.baseDigest = previous?.contentDigest ?? null;

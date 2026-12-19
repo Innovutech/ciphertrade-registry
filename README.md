@@ -7,8 +7,8 @@ Signed public configuration, token metadata and ERC-7730 Clear Signing descripto
 - `trust/`: public keys, trust policy and reviewer configuration.
 - `.github/workflows/`: CI and approved publication.
 
-Sources include CipherTrade's curated catalog, Trust Wallet assets and the ERC-7730 registry.
-External token metadata does not grant verified status.
+Sources include CipherTrade's curated catalog, Trust Wallet assets, Jupiter verified
+Solana tokens and the ERC-7730 registry. Trust Wallet artwork never grants verification.
 
 ## Solana v1 change review
 
@@ -30,6 +30,29 @@ and reader compatibility before approving. Dispatch is not approval.
 Role signing and renewal do not read this input or re-import sources.
 Renewal reissues only the authentic last release. No wallet feature switch
 or swap route is enabled by this workflow.
+
+### Jupiter verified tokens
+
+Deploy compatible full-publication readers first. On mainnet, dispatch **Publish
+signed metadata** with `include_jupiter_verified` for the first review. Once
+approved, subsequent change reviews refresh this source automatically. Signing
+and renewal never fetch it. For local preparation, append `--jupiter-verified`
+to the command with both Solana flags below.
+
+Preparation requests `https://api.jup.ag/tokens/v2/tag?query=verified` once,
+without wallet information or a swap API key. Only verified, non-suspicious
+entries qualify. Both `strict` and `community` together map to `official`;
+other qualifying entries map to `community`. Each gets `isDefault: true`.
+These are publisher rules, not app-side tags, swap permissions or market IDs.
+
+Curated entries take precedence. Trust Wallet spam vetoes an import; reuse
+pinned artwork only when mint and decimals match. Rebuild from fresh sources
+so delisted mints lose the inherited classification. Review changes and
+removals against the normalized SHA-256 digest, not live price or volume data.
+The single response must arrive within 20 seconds and fit 16 MiB. Incomplete
+responses, fewer than 3,000 qualifying entries, or loss of more than 250 or
+10% of previously imported identities block preparation for investigation.
+These checks do not cap token eligibility or alter the last approved release.
 
 ### Local preparation
 
@@ -54,7 +77,7 @@ For local mainnet preparation, append `--solana-mainnet-v1` to the command
 above. The pinned curated checkout must contain `catalog/solana.mainnet.json`.
 Its `network` and `assets` are the two complete reviewed payloads. Missing
 or invalid input fails preparation; no bundled defaults are merged. Neither
-CLI switch is accepted by the signing command or inside GitHub Actions.
+Solana catalog switch is accepted by the signing command or inside GitHub Actions.
 The workflow uses the separate change-review input described above.
 
 The full genesis hash and native SOL units identify the cluster. Review

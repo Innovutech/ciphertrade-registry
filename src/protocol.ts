@@ -261,10 +261,11 @@ export type SolanaMainnetCatalog = ClusterAssets<'mainnet'>;
 export type SolanaAssetCatalog = SolanaDevnetCatalog | SolanaMainnetCatalog;
 type ClusterAssets<N extends SolanaCluster> = {
   network: N;
-  native: { symbol: 'SOL'; name: 'Solana'; logoUrl: string; isVerified: true; cgCoinId?: string };
+  native: { symbol: 'SOL'; name: 'Solana'; logoUrl: string; isVerified: true; cgCoinId?: string; verification?: 'official' };
   tokens: readonly {
     mint: string; program: string; symbol: string; name: string; decimals: number;
     logoUrl: string; isDefault: boolean; isVerified: boolean; cgCoinId?: string;
+    verification?: 'official' | 'community' | 'verified' | 'unverified';
   }[];
 };
 // Only artwork is shared. Each cluster pins its own Circle USDC mint.
@@ -314,8 +315,14 @@ export function assertSolanaMainnetSection(records: readonly Evidence[], pair: r
 
 export type SolanaTokenPublication = {
   network: 'mainnet'; mint: string; symbol: string; decimals: number;
-  name?: string; logoUrl?: string; spam: boolean; source: 'trustwallet'; revision: string;
-};
+  name?: string; logoUrl?: string; revision: string;
+} & ({
+  source: 'trustwallet'; spam: boolean;
+  program?: never; isVerified?: never; isDefault?: never; verification?: never;
+} | {
+  source: 'jupiter'; spam: false; program: string;
+  isVerified: boolean; isDefault: boolean; verification: 'official' | 'community' | 'verified' | 'unverified';
+});
 export function isSolanaScope(scope: string): boolean { return scope.startsWith('solana:'); }
 
 function assertSolanaMint(mint: unknown): asserts mint is string {
@@ -374,6 +381,12 @@ function validateSolanaMarket(row: Record<string, unknown>): void {
     || !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(row.cgCoinId))) throw new Error('Invalid Solana market reference');
 }
 
+function validateSolanaClassification(row: Record<string, unknown>) {
+  if (typeof row.isVerified !== 'boolean' || typeof row.isDefault !== 'boolean' || (row.isDefault && !row.isVerified)
+    || (Object.hasOwn(row, 'verification') && (!oneOf(row.verification, ['official', 'community', 'verified', 'unverified'])
+      || row.isVerified !== (row.verification !== 'unverified')))) throw new Error('Invalid Solana classification');
+}
+
 function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
   const catalog = object(input);
   exact(catalog, ['network', 'native', 'tokens']);
@@ -386,9 +399,10 @@ function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
     }
     list(catalog.tokens, 256);
   } else {
-    // Bound the complete curated record; the independent mint feed is not a list of defaults.
+    // Keep curated assets bounded independently of per-mint records.
     canonicalMetadata(catalog);
-    fields(native, ['symbol', 'name', 'logoUrl', 'isVerified'], ['cgCoinId']);
+    fields(native, ['symbol', 'name', 'logoUrl', 'isVerified'], ['cgCoinId', 'verification']);
+    if (Object.hasOwn(native, 'verification') && native.verification !== 'official') throw new Error('Invalid native classification');
     validateSolanaMarket(native);
     if (catalog.network !== 'mainnet' || !Array.isArray(catalog.tokens) || native.symbol !== 'SOL'
       || native.name !== 'Solana' || native.isVerified !== true || typeof native.logoUrl !== 'string'
@@ -399,7 +413,8 @@ function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
   const mints = new Set<string>();
   for (const token of catalog.tokens) {
     const row = object(token);
-    fields(row, ['mint', 'program', 'symbol', 'name', 'decimals', 'logoUrl', 'isDefault', 'isVerified'], ['cgCoinId']);
+    fields(row, ['mint', 'program', 'symbol', 'name', 'decimals', 'logoUrl', 'isDefault', 'isVerified'], ['cgCoinId', 'verification']);
+    validateSolanaClassification(row);
     validateSolanaMarket(row);
     assertSolanaMint(row.mint);
     if (cluster === 'devnet' && row.mint === mainnetUsdc) throw new Error('Invalid Solana Devnet token');
@@ -411,7 +426,6 @@ function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
     text(row.symbol, 32);
     text(row.name, 96);
     if (!oneOf(row.program, ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'])
-      || typeof row.isVerified !== 'boolean' || typeof row.isDefault !== 'boolean' || (row.isDefault && !row.isVerified)
       || !/^[a-zA-Z0-9._-]+$/.test(row.symbol) || row.name !== row.name.trim() || /[^ -~]/.test(row.name)
       || typeof row.logoUrl !== 'string'
       || !/^https:\/\/raw\.githubusercontent\.com\/trustwallet\/assets\/[a-f0-9]{40}\/blockchains\/solana\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}\/logo\.png$/.test(row.logoUrl)
@@ -422,16 +436,25 @@ function validateSolanaCatalog(input: unknown, cluster: SolanaCluster): void {
 }
 
 function validateSolanaToken(scope: string, row: Record<string, unknown>): void {
-  fields(row, ['network', 'mint', 'symbol', 'decimals', 'spam', 'source', 'revision'], ['name', 'logoUrl']);
+  const required = ['network', 'mint', 'symbol', 'decimals', 'spam', 'source', 'revision'];
+  if (row.source === 'jupiter') {
+    required.push('program', 'isDefault', 'isVerified', 'verification');
+    validateSolanaClassification(row);
+    if (row.spam !== false || !oneOf(row.program, ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'])
+      || typeof row.revision !== 'string' || !/^[0-9a-f]{64}$/.test(row.revision)) throw new Error('Invalid Solana token identity');
+    if (row.logoUrl !== undefined) publicUrl(row.logoUrl);
+  } else if (row.source !== 'trustwallet' || typeof row.revision !== 'string' || !/^[0-9a-f]{40}$/.test(row.revision)) {
+    throw new Error('Invalid Solana token identity');
+  }
+  fields(row, required, ['name', 'logoUrl']);
   if (row.network !== 'mainnet' || typeof row.mint !== 'string' || solanaTokenScope(row.mint) !== scope
-    || row.source !== 'trustwallet' || typeof row.revision !== 'string' || !/^[0-9a-f]{40}$/.test(row.revision)
     || typeof row.spam !== 'boolean') throw new Error('Invalid Solana token identity');
   integer(row.decimals, 255);
   for (const key of ['symbol', 'name']) {
     if (key === 'name' && !Object.hasOwn(row, key)) continue;
     solanaLabel(row[key], key === 'symbol' ? 64 : 128);
   }
-  if (row.logoUrl !== undefined && row.logoUrl !==
+  if (row.source === 'trustwallet' && row.logoUrl !== undefined && row.logoUrl !==
     `https://raw.githubusercontent.com/trustwallet/assets/${row.revision}/blockchains/solana/assets/${row.mint}/logo.png`) {
     throw new Error('Invalid Solana token logo');
   }
