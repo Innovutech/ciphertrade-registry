@@ -252,7 +252,7 @@ export type SolanaMainnetNetwork = Readonly<{
 export const SOLANA_MAINNET: SolanaMainnetNetwork = Object.freeze({
   network: 'mainnet', name: 'Solana', nativeSymbol: 'SOL', decimals: 9,
   genesisHash: SOLANA_GENESIS.mainnet,
-  rpcUrl: 'https://api.mainnet.solana.com',
+  rpcUrl: 'https://solana-rpc.publicnode.com',
   explorerTxUrl: 'https://explorer.solana.com/tx/{hash}',
 } as const);
 export type SolanaNetwork = typeof SOLANA_DEVNET | SolanaMainnetNetwork;
