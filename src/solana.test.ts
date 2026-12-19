@@ -179,5 +179,7 @@ test('local prepare requires an explicit flag and binds Solana rows in the flat 
   assert.throws(() => run(['--solana-mainnet-v1']), /local prepare only/);
   assert.throws(() => run(flags, true), /local prepare only/);
   assert.throws(() => run(['--solana-v1'], true), /local prepare only/);
+  assert.throws(() => run(['--jupiter-verified']), /local prepare only/);
+  assert.throws(() => run([...flags, '--jupiter-verified'], true), /local prepare only/);
   assert.throws(() => run(['--solana-v2']), /Unknown option/);
 });

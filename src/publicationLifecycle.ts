@@ -5,6 +5,7 @@ import { assertFlatArtifact, MAX_PUBLICATION_RECORDS } from './publicationArtifa
 import { isConfigurationHistory, verifyConfigurationHistory } from './configurationHistory.ts';
 import { positionPolicyWithdrawals, validatePositionPolicyDescriptor } from './positionPolicyDescriptors.ts';
 import { PUBLICATION_LIFETIME } from './publicationValidity.ts';
+import { checkJupiterCoverage, importJupiter, isJupiter } from './jupiter.ts';
 
 export type Publication = {
   schema: 1; trust: SignedTrust; documents?: Record<string, unknown>;
@@ -57,10 +58,14 @@ function solanaFeed({ kind, scope }: Pick<Candidate, 'kind' | 'scope'>) {
 export async function prepareSolanaChanges(
   prepared: PreparedPublication, previous: VerifiedPublication | null,
   config: Pick<ImportOptions, 'curatedDirectory' | 'trustWalletDirectory' | 'revisions'>,
-  includeV1: boolean,
+  includeV1: boolean, includeJupiter = false, request: typeof fetch = fetch,
 ) {
   const active = new Set(previous?.records.filter(row => isSolanaScope(row.statement.scope))
     .map(row => solanaFeed(row.statement)));
+  const jupiter = includeJupiter || previous?.records.some(row => isJupiter(row.statement, row.payload));
+  if (jupiter && !includeV1 && (!active.has(SOLANA_MAINNET_SCOPE) || !active.has('token'))) {
+    throw new Error('Jupiter requires existing Solana mainnet and SPL feeds or explicit include_solana_v1');
+  }
   if (!includeV1 && !active.size) return;
 
   for (const name of ['curated', 'trustWallet'] as const) {
@@ -68,15 +73,24 @@ export async function prepareSolanaChanges(
       throw new Error('Solana source revision differs from the prepared catalog');
     }
   }
-  const rows = await importSolanaSources(config, includeV1 || active.has(SOLANA_MAINNET_SCOPE));
+  let rows = await importSolanaSources(config, includeV1 || active.has(SOLANA_MAINNET_SCOPE));
   if ((includeV1 || active.has('token')) && !rows.some(row => row.kind === 'token')) {
     throw new Error('Missing Solana token feed in the pinned Trust Wallet source');
   }
-  // A routine refresh must not opt an older partial publication into new feeds.
-  for (const row of rows) {
-    if (includeV1 || active.has(solanaFeed(row))) prepared.records.push(row);
+  const sources = prepared.sources.filter(source => source.name !== 'jupiter');
+  if (jupiter) {
+    const imported = await importJupiter(rows, previous?.records ?? [], request);
+    rows = imported.records;
+    sources.push(imported.source);
   }
-  prepared.records.sort((a, b) => `${a.kind}:${a.scope}`.localeCompare(`${b.kind}:${b.scope}`, 'en'));
+  // Replace only after a successful import. A routine refresh must not opt
+  // an older partial publication into new feeds.
+  const records = prepared.records.filter(row => !isSolanaScope(row.scope));
+  for (const row of rows) {
+    if (includeV1 || active.has(solanaFeed(row))) records.push(row);
+  }
+  prepared.records = records.sort((a, b) => `${a.kind}:${a.scope}`.localeCompare(`${b.kind}:${b.scope}`, 'en'));
+  prepared.sources = sources;
 }
 
 export function finalizePublication(options: {
@@ -117,6 +131,11 @@ export function finalizePublication(options: {
     }
     if (positionPolicyWithdrawals(records, previous).length) throw new Error('Missing reviewed empty position policy descriptor');
     sources = reviewed.sources;
+    const revision = checkJupiterCoverage(records, previous?.records ?? []);
+    const jupiter = sources.filter(source => source.name === 'jupiter');
+    if (jupiter.length !== (revision ? 1 : 0) || (revision && jupiter[0]?.revision !== revision)) {
+      throw new Error('Reviewed Jupiter source differs from the prepared catalog');
+    }
   } else throw new Error('Unsupported publication mode');
   validatePublicationCandidates(records);
   const sequence = Math.max(now, (previous?.sequence ?? 0) + 1);

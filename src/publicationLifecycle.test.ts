@@ -13,6 +13,7 @@ import { signTrust, signPublication, preparedDigest, compactPublication, type Pr
 import { verifyPrevious, finalizePublication, catalogDigest, prepareSolanaChanges } from './publicationLifecycle.ts';
 import { emptyConfigurationFixture } from './configurationFixtures.ts';
 import { positionPolicyWithdrawals } from './positionPolicyDescriptors.ts';
+import { checkJupiterCoverage } from './jupiter.ts';
 
 const root = new ethers.SigningKey('0x' + '11'.repeat(32));
 const key = new ethers.SigningKey('0x' + '22'.repeat(32));
@@ -94,6 +95,72 @@ test('only explicit review adds Solana feeds; routine updates follow the authent
   await assert.rejects(prepareSolanaChanges(snapshot(active), active, config, false), /token feed/);
   const renewal = finalizePublication({ ...options, mode: 'renewal', previous: active });
   assert.equal(verifyPrevious(publishMixed(renewal), roots, now).contentDigest, active.contentDigest);
+});
+
+test('Jupiter activation is separately reviewed, follows signed content and never refetches on renewal', async t => {
+  const tmp = await fs.realpath(os.tmpdir());
+  const dir = await fs.mkdtemp(path.join(tmp, 'jupiter-review-'));
+  t.after(async () => {
+    assert.equal(await fs.realpath(dir), dir);
+    assert.equal(path.dirname(dir), tmp);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const config = { curatedDirectory: dir, trustWalletDirectory: dir,
+    revisions: { curated: 'b'.repeat(40), trustWallet: spl.revision } };
+  const asset = path.join(dir, 'blockchains/solana/assets', mint);
+  await fs.mkdir(asset, { recursive: true });
+  await fs.writeFile(path.join(asset, 'info.json'), JSON.stringify({ type: 'SPL', id: mint, symbol: 'TW', decimals: 6, status: 'active' }));
+  await fs.writeFile(path.join(dir, 'solana.mainnet.json'), JSON.stringify({ network: SOLANA_MAINNET, assets: SOLANA_MAINNET_ASSETS }));
+  const batch = (base: ReturnType<typeof previous>): PreparedPublication => ({
+    ...prepared, records: [...prepared.records], baseDigest: base.contentDigest,
+    sources: Object.entries(config.revisions).map(([name, revision]) => ({ name, revision })),
+  });
+  const feed = Array.from({ length: 3000 }, (_, i) => ({ id: i ? ethers.encodeBase58(ethers.toBeHex(i, 32)) : mint,
+    symbol: 'JUPITER', decimals: 6, tokenProgram: SOLANA_MAINNET_ASSETS.tokens[0]!.program, isVerified: true, tags: ['verified'] }));
+  let requests = 0;
+  const request = async () => { requests++; return Response.json(feed); };
+  const old = previous();
+  await assert.rejects(prepareSolanaChanges(batch(old), old, config, false, true, request), /include_solana_v1/);
+  const initial = batch(old);
+  await prepareSolanaChanges(initial, old, config, true, false, request);
+  const twOnly = verifyPrevious(publishMixed(initial), roots, now);
+  await prepareSolanaChanges(batch(twOnly), twOnly, config, false, false, request);
+  assert.equal(requests, 0);
+  const reviewed = batch(twOnly);
+  await prepareSolanaChanges(reviewed, twOnly, config, false, true, request);
+  assert.equal(requests, 1);
+  assert.match(publicationReport(reviewed, twOnly).notes.join(' '), /First Jupiter publication/);
+  const options = { roots, trust: trust(), now };
+  const approve = (candidate: PreparedPublication, base = twOnly) => finalizePublication({
+    ...options, mode: 'changes', previous: base, reviewed: candidate, approvedDigest: preparedDigest(candidate),
+  });
+  const approved = approve(reviewed);
+  assert.throws(() => approve({ ...reviewed, sources: initial.sources }), /Jupiter source/);
+  const tampered = structuredClone(reviewed);
+  const changed = tampered.records.find(row => row.scope === solanaTokenScope(mint))!;
+  changed.payload = { ...changed.payload as object, symbol: 'ALTERED' };
+  assert.throws(() => approve(tampered), /Jupiter revision/);
+  // Sign one representative overlap, not thousands of independent test proofs.
+  const sample = { ...approved, records: approved.records.filter(row => row.kind !== 'token'
+    || !row.scope.startsWith('solana:') || row.scope === solanaTokenScope(mint)) };
+  const wire = publishMixed(sample);
+  assert.equal(wire.solanaV1?.find(row => row.statement.kind === 'token')?.statement.keyId, 'token');
+  const active = verifyPrevious(wire, roots, now);
+  const refresh = batch(active);
+  await prepareSolanaChanges(refresh, active, config, false, false, request);
+  assert.deepEqual(refresh.records, reviewed.records);
+  assert.deepEqual(refresh.sources, reviewed.sources);
+  assert.equal(requests, 2);
+  const good = structuredClone(refresh);
+  await prepareSolanaChanges(refresh, active, config, false, false, request);
+  assert.deepEqual(refresh, good);
+  await assert.rejects(prepareSolanaChanges(refresh, active, config, false, false, async () => Response.json([])), /Incomplete/);
+  assert.deepEqual(refresh, good);
+  assert.throws(() => approve({ ...initial, baseDigest: active.contentDigest }, active), /Excessive Jupiter removals/);
+  const renewal = finalizePublication({ ...options, mode: 'renewal', previous: active });
+  assert.equal(verifyPrevious(publishMixed(renewal), roots, now).contentDigest, active.contentDigest);
+  assert.equal(checkJupiterCoverage(renewal.records, active.records), checkJupiterCoverage(sample.records, []));
+  assert.equal(requests, 3);
 });
 
 test('Solana additions, scoped signing, final partition and renewal bind the same flat catalog', () => {

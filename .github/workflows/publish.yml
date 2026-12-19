@@ -9,6 +9,10 @@ on:
         description: 'Review first inclusion of Solana v1 (mainnet, Devnet and SPL metadata)'
         type: boolean
         default: false
+      include_jupiter_verified:
+        description: 'Review first Jupiter verified mint import (only after Solana readers are updated)'
+        type: boolean
+        default: false
   schedule:
     - cron: '0 8 * * 1,4'
 permissions:
@@ -60,6 +64,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INCLUDE_SOLANA_V1: ${{ github.event_name == 'workflow_dispatch' && inputs.include_solana_v1 }}
+          INCLUDE_JUPITER_VERIFIED: ${{ github.event_name == 'workflow_dispatch' && inputs.include_jupiter_verified }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prepared-metadata

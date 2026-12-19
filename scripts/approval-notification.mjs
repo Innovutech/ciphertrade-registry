@@ -54,6 +54,10 @@ function bodyFor(context, report, state) {
   if (report.capacity?.largestDescriptorBytes >= report.capacity?.recordLimitBytes * 0.9) lines.push(`**Descriptor capacity:** ${report.capacity.largestDescriptorBytes} / ${report.capacity.recordLimitBytes} bytes for the largest document. Future growth beyond this per-record bound requires attention.`, '');
   lines.push('Source comparisons:');
   for (const source of report.sources) {
+    if (source.name === 'jupiter' && typeof source.revision === 'string' && /^[a-f0-9]{64}$/.test(source.revision)) {
+      lines.push(`- Jupiter verified, normalized SHA-256: \`${source.revision}\`. Check reader compatibility and default status before approval.`);
+      continue;
+    }
     const repo = source.name === 'curated' ? repository : repositories[source.name];
     if (!repo || !/^[a-f0-9]{40}$/.test(source.revision)) throw new Error('Invalid notification source');
     const previous = source.previousRevision;

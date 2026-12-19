@@ -2,6 +2,7 @@ import { canonicalMetadata, metadataDigest, isSolanaScope, solanaTokenScope, MAX
   SOLANA_MAINNET_ASSETS_SCOPE, type SignedRecord, type SolanaDevnetCatalog, type SolanaMainnetCatalog } from './protocol.ts';
 import { assertFlatArtifact } from './publicationArtifacts.ts';
 import type { PreparedPublication } from './publisher.ts';
+import { isJupiter } from './jupiter.ts';
 
 export type ReviewContext = {
   repository?: string;
@@ -133,7 +134,17 @@ export function publicationReport(prepared: PreparedPublication, previous?: { re
     const devnet = afterRows.has('networks:' + SOLANA_DEVNET_SCOPE) ? 'included' : 'absent';
     const assets = afterRows.get('networks:' + SOLANA_DEVNET_ASSETS_SCOPE)?.payload as SolanaDevnetCatalog | undefined;
     const tokens = solana.filter(row => row.kind === 'token').length;
-    notes.push(`Solana v1: devnet ${devnet}; mainnet tokens: ${tokens}; devnet assets: ${assets ? 'included' : 'absent'}; devnet tokens: ${assets?.tokens.length ?? 0}; removed records: ${missing.length}. Mainnet token metadata does not grant verification or default status.`);
+    notes.push(`Solana v1: devnet ${devnet}; mainnet tokens: ${tokens}; devnet assets: ${assets ? 'included' : 'absent'}; devnet tokens: ${assets?.tokens.length ?? 0}; removed records: ${missing.length}. Trust Wallet metadata does not grant verification or default status.`);
+    const jupiter = solana.filter(row => isJupiter(row, row.payload));
+    const priorJupiter = priorSolana.filter(row => isJupiter(row.statement, row.payload));
+    if (jupiter.length || priorJupiter.length) {
+      const official = jupiter.filter(row => (row.payload as { verification: string }).verification === 'official').length;
+      const scopes = new Set(jupiter.map(row => row.scope));
+      const lost = priorJupiter.filter(row => !scopes.has(row.statement.scope));
+      const fallback = lost.filter(row => afterRows.has('token:' + row.statement.scope)).length;
+      notes.push(`Jupiter verified defaults: ${jupiter.length}; official: ${official}; community: ${jupiter.length - official}; no longer Jupiter: ${lost.length} (Trust Wallet fallback: ${fallback}). No swap authorization.`);
+      if (!priorJupiter.length) notes.push('First Jupiter publication: confirm reader compatibility before approval.');
+    }
     if (mainnet) {
       const defaults = mainnet.tokens.filter(row => row.isDefault).length;
       const verified = mainnet.tokens.filter(row => row.isVerified).length;
@@ -182,7 +193,9 @@ export function renderPublicationReview(report: PublicationReport, digest: strin
     '### Sources', '', '| Source | Previous revision | Prepared revision | Comparison |', '| --- | --- | --- | --- |');
   for (const source of report.sources) {
     const revision = source.url ? `[${source.revision.slice(0, 12)}](${source.url})` : escape(source.revision);
-    lines.push(`| ${escape(source.name)} | ${source.previousRevision ? escape(source.previousRevision.slice(0, 12)) : 'Unavailable'} | ${revision} | ${source.compareUrl ? `[View changes](${source.compareUrl})` : source.previousRevision === source.revision ? 'Unchanged' : 'Previous revision unavailable'} |`);
+    const comparison = source.compareUrl ? `[View changes](${source.compareUrl})` : source.previousRevision === source.revision
+      ? 'Unchanged' : source.previousRevision ? 'Changed' : 'Previous revision unavailable';
+    lines.push(`| ${escape(source.name)} | ${source.previousRevision ? escape(source.previousRevision.slice(0, 12)) : 'Unavailable'} | ${revision} | ${comparison} |`);
   }
   const details: { label: string; fields: FieldChange[] }[] = [
     ...report.documents.map(document => ({ label: `${document.label} (${document.records.length} records; ${document.category})`, fields: document.fields })),

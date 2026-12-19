@@ -51,12 +51,16 @@ test('only a manual change review can request new Solana feeds, before the diges
   assert.match(publish, /workflow_dispatch:\s+inputs:\s+include_solana_v1:\s+description: [^\n]+\s+type: boolean\s+default: false/);
   assert.match(publish, /INCLUDE_SOLANA_V1: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.include_solana_v1 \}\}/);
   assert.equal(publish.match(/INCLUDE_SOLANA_V1/g)?.length, 1);
+  assert.match(publish, /include_jupiter_verified:\s+description: [^\n]+\s+type: boolean\s+default: false/);
+  assert.match(publish, /INCLUDE_JUPITER_VERIFIED: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.include_jupiter_verified \}\}/);
+  assert.equal(publish.match(/INCLUDE_JUPITER_VERIFIED/g)?.length, 1);
+  assert.doesNotMatch(publish.slice(0, publish.indexOf('  notify:')), /secrets\.|--jupiter|api\.jup\.ag/);
   for (const name of ['renew', 'sign-publication']) {
-    assert.doesNotMatch(await read(`.github/workflows/${name}.yml`), /include_solana_v1|--solana/i);
+    assert.doesNotMatch(await read(`.github/workflows/${name}.yml`), /include_solana_v1|--solana|jupiter/i);
   }
   const script = await read('scripts/workflow.mjs');
   const digest = script.slice(script.indexOf("mode === 'digest'"), script.indexOf("mode === 'finalize'"));
-  assert.match(digest, /await latestPublication\([\s\S]*await prepareSolanaChanges\(prepared, previous, [^\n]+INCLUDE_SOLANA_V1 === 'true'\);[\s\S]*preparedDigest\(prepared\)/);
+  assert.match(digest, /await latestPublication\([\s\S]*await prepareSolanaChanges\(prepared, previous, [\s\S]*INCLUDE_SOLANA_V1 === 'true', process\.env\.INCLUDE_JUPITER_VERIFIED === 'true'\);[\s\S]*preparedDigest\(prepared\)/);
 });
 
 test('reusable signing explicitly declares its secret without inheriting unrelated secrets', async () => {

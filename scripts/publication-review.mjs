@@ -11,9 +11,11 @@ const command = (file, args, timeout = 30000) => execFileSync(file, args, {
 });
 
 function validSources(sources) {
-  return Array.isArray(sources) && sources.length > 0 && sources.length <= 3
+  return Array.isArray(sources) && sources.length > 0 && sources.length <= 4
     && new Set(sources.map(row => row?.name)).size === sources.length
-    && sources.every(row => sourceNames.has(row?.name) && /^[a-f0-9]{40}$/.test(row?.revision));
+    && sources.every(row => typeof row?.revision === 'string' && (row.name === 'jupiter'
+      ? /^[a-f0-9]{64}$/.test(row.revision)
+      : sourceNames.has(row.name) && /^[a-f0-9]{40}$/.test(row.revision)));
 }
 async function readJson(filename, limit = MAX_SNAPSHOT) {
   const stat = await fs.lstat(filename);
