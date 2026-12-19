@@ -5,7 +5,7 @@
     "nativeSymbol": "SOL",
     "decimals": 9,
     "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
-    "rpcUrl": "https://solana-rpc.publicnode.com",
+    "rpcUrl": "https://api.mainnet-beta.solana.com",
     "explorerTxUrl": "https://explorer.solana.com/tx/{hash}"
   },
   "assets": {
