@@ -3,6 +3,7 @@ import { canonicalMetadata, metadataDigest, isSolanaScope, solanaTokenScope, MAX
 import { assertFlatArtifact } from './publicationArtifacts.ts';
 import type { PreparedPublication } from './publisher.ts';
 import { isJupiter } from './jupiter.ts';
+import type { PublicationPath } from './publicationApproval.ts';
 
 export type ReviewContext = {
   repository?: string;
@@ -55,7 +56,7 @@ export function publicationReport(prepared: PreparedPublication, previous?: { re
   for (const [id, row] of afterRows) {
     const prior = beforeRows.get(id);
     if (!prior) { added.push(id); continue; }
-    // Preserve the existing approval gate, including every URL/schema edit.
+    // Include every URL and schema edit regardless of the approval path.
     if (hash(payload(row.kind, prior.payload)) === hash(payload(row.kind, row.payload))) continue;
     changed.push(id);
     const documentKey = row.kind === 'descriptor' ? `${hash(prior.payload)}:${hash(row.payload)}` : undefined;
@@ -169,9 +170,11 @@ function display(value: unknown, complete = false) {
   return escape(!complete && text.length > 500 ? `${text.slice(0, 500)}… (full value in review.json)` : text);
 }
 
-export function renderPublicationReview(report: PublicationReport, digest: string, compact = false) {
+export function renderPublicationReview(report: PublicationReport, digest: string, compact = false, path: PublicationPath = 'review') {
   if (!/^0x[0-9a-f]{64}$/.test(digest)) throw new Error('Invalid review snapshot digest');
-  const lines = ['## Metadata publication review', '', `Snapshot awaiting approval: \`${digest}\``, ''];
+  const label = { review: 'Snapshot awaiting approval', upstream: 'Automatic upstream refresh',
+    unchanged: 'No metadata changes', deferred: 'Refresh deferred pending local approval or reactivation' }[path];
+  const lines = ['## Metadata publication review', '', `${label}: \`${digest}\``, ''];
   if (report.baseline) {
     const name = `metadata-${report.baseline.sequence}`;
     lines.push(`Compared with: ${report.baseline.url ? `[${name}](${report.baseline.url})` : name}${report.baseline.publishedAt ? ` (published ${escape(report.baseline.publishedAt)})` : ''}.`,
@@ -179,17 +182,17 @@ export function renderPublicationReview(report: PublicationReport, digest: strin
   } else lines.push(report.firstPublication ? 'First publication; all records require review.' : 'Baseline publication details unavailable.', '');
   if (report.spamConflicts.length) {
     lines.push('### Spam classification conflicts', '',
-      `${report.spamConflicts.length} flagged tokens are also curated as verified/default. Review these identities before approval:`,
+      `${report.spamConflicts.length} flagged tokens are also curated as verified/default:`,
       ...report.spamConflicts.slice(0, compact ? 20 : report.spamConflicts.length).map(scope => `- ${escape(scope)}`), '');
     if (compact && report.spamConflicts.length > 20) lines.push('The full conflict list is in review.md and review.json.', '');
   }
   lines.push(`Records: ${report.recordCount}. Added: ${report.added.length}; changed: ${report.changed.length}; removed: ${report.removed.length}.`, '',
     '| Change category | Count |', '| --- | ---: |',
     `| Token details changed, excluding logo URLs | ${report.summary.tokenDetailsChanged} |`,
-    `| Exact logo URLs changed; approval required | ${report.summary.logoUrlsChanged} |`,
+    `| Exact logo URLs changed | ${report.summary.logoUrlsChanged} |`,
     `| Descriptor schema references | ${report.summary.descriptorSchemaDocuments} documents / ${report.summary.descriptorSchemaRecords} records |`,
     `| Other changed records | ${report.summary.otherChangedRecords} |`, '',
-    'Every URL and schema edit remains a change requiring approval. Signing and verification bind the exact logo URL; image content is not used to suppress or downgrade URL changes.', '',
+    'Every URL and schema edit is reported. Signing and verification bind the exact logo URL; image content is not used to suppress URL changes.', '',
     '### Sources', '', '| Source | Previous revision | Prepared revision | Comparison |', '| --- | --- | --- | --- |');
   for (const source of report.sources) {
     const revision = source.url ? `[${source.revision.slice(0, 12)}](${source.url})` : escape(source.revision);
@@ -222,6 +225,6 @@ export function renderPublicationReview(report: PublicationReport, digest: strin
   }
   if (details.length > limit) lines.push(`Showing ${limit} of ${details.length} entries; the complete list is in review.md and review.json.`, '');
   if (report.notes.length) lines.push('### Review notes', '', ...report.notes.map(note => `- ${escape(note)}`), '');
-  lines.push('Download **prepared-metadata** from this run’s **Artifacts** section: **review.md** is the readable report, **review.json** contains complete field values and scopes, and **prepared.json** is the exact snapshot submitted for approval.', '');
+  lines.push('Download **prepared-metadata** from this run’s **Artifacts** section: **review.md** is the readable report, **review.json** contains complete field values and scopes, and **prepared.json** is the exact prepared snapshot.', '');
   return lines.join('\n');
 }

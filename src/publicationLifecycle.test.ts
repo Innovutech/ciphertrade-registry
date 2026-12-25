@@ -14,6 +14,7 @@ import { verifyPrevious, finalizePublication, catalogDigest, prepareSolanaChange
 import { emptyConfigurationFixture } from './configurationFixtures.ts';
 import { positionPolicyWithdrawals } from './positionPolicyDescriptors.ts';
 import { checkJupiterCoverage } from './jupiter.ts';
+import { assertApprovedTrust, assertUpstreamSnapshot, publicationPath } from './publicationApproval.ts';
 
 const root = new ethers.SigningKey('0x' + '11'.repeat(32));
 const key = new ethers.SigningKey('0x' + '22'.repeat(32));
@@ -40,6 +41,79 @@ const solana = [
 const mixed: PreparedPublication = { ...prepared, records: [...prepared.records, ...solana] };
 const signingKeys = { token: key.privateKey, configuration: configurationKey.privateKey };
 const publishMixed = (snapshot = mixed) => compactPublication(signPublication(snapshot, preparedDigest(snapshot), trust(), roots, signingKeys));
+
+const local = 'b'.repeat(40);
+const sources = [{ name: 'curated', revision: local }, { name: 'trustWallet', revision: spl.revision },
+  { name: 'registry', revision: 'c'.repeat(40) }];
+const anchored = { ...prepared, sources, records: [
+  { ...prepared.records[0]!, payload: { ...payload, source: 'ciphertrade', revision: local } },
+  ...prepared.records.slice(1),
+] };
+
+test('only signed local revisions enable automatic updates; schedules never supersede local work', () => {
+  const baseline = verifyPrevious(publishMixed(anchored), roots, now);
+  const input = { previous: baseline, revision: local, changed: true, scheduled: true, enabled: true, requestFeed: false };
+  assert.equal(publicationPath(input), 'upstream');
+  assert.equal(publicationPath({ ...input, scheduled: false }), 'upstream');
+  assert.equal(publicationPath({ ...input, changed: false }), 'unchanged');
+  for (const change of [{ previous: null }, { previous: previous() }, { revision: 'd'.repeat(40) },
+    { revision: 'd'.repeat(40), changed: false }, { enabled: false }, { requestFeed: true }]) {
+    assert.equal(publicationPath({ ...input, ...change }), 'deferred');
+    assert.equal(publicationPath({ ...input, ...change, scheduled: false }), 'review');
+  }
+});
+
+test('upstream updates and renewals preserve the local approval anchor and bind the actual snapshot', () => {
+  const baseline = verifyPrevious(publishMixed(anchored), roots, now);
+  const address = '0x' + '99'.repeat(20);
+  const refresh: PreparedPublication = { ...anchored, baseDigest: baseline.contentDigest, records: [
+    ...anchored.records, { kind: 'token', scope: '1:' + address, payload: { ...payload, address,
+      source: 'trustwallet', revision: spl.revision, spam: false } },
+  ] };
+  const options = { previous: baseline, roots, trust: trust(), now };
+  const renewed = finalizePublication({ ...options, mode: 'renewal' });
+  const latest = verifyPrevious(publishMixed(renewed), roots, now);
+  assertUpstreamSnapshot(refresh, latest, local, trust());
+  const accepted = finalizePublication({ ...options, previous: latest, mode: 'changes',
+    reviewed: refresh, approvedDigest: preparedDigest(refresh) });
+  const published = verifyPrevious(publishMixed(accepted), roots, now);
+  const removal = { ...anchored, baseDigest: published.contentDigest };
+  assertUpstreamSnapshot(removal, published, local, trust());
+  assert.throws(() => assertUpstreamSnapshot(refresh, published, local, trust()), /base/);
+  assert.throws(() => assertUpstreamSnapshot(refresh, baseline, 'd'.repeat(40), trust()), /base/);
+  const pendingTrust = trust({ ...policy, sequence: 2 });
+  assertApprovedTrust(latest, trust());
+  assert.throws(() => assertApprovedTrust(latest, pendingTrust), /Trust policy/);
+  assert.throws(() => assertUpstreamSnapshot(refresh, baseline, local, pendingTrust), /Trust policy/);
+  assert.throws(() => assertUpstreamSnapshot({ ...refresh, sources: [...sources, sources[0]!] }, baseline, local, trust()), /sources/);
+  assert.throws(() => assertUpstreamSnapshot({ ...refresh, sources: sources.map(s => s.name === 'trustWallet'
+    ? { ...s, revision: 'e'.repeat(40) } : s) }, baseline, local, trust()), /revision/);
+});
+
+test('external display and spam updates cannot grant local authority or remove protected records', () => {
+  const baseline = verifyPrevious(publishMixed(anchored), roots, now);
+  const check = (records: PreparedPublication['records']) => assertUpstreamSnapshot({
+    ...anchored, records, baseDigest: baseline.contentDigest,
+  }, baseline, local, trust());
+  const app = { kind: 'domains' as const, scope: 'dapp:example.org',
+    payload: { source: 'trustwallet', revision: spl.revision, verified: false } };
+  check([...anchored.records, app, { kind: 'descriptor', scope: '1:' + payload.address + ':0x12345678', payload: {} }]);
+  const logo = { kind: 'asset' as const, scope: '1:' + '0x' + '99'.repeat(20),
+    payload: { chainId: 1, address: '0x' + '99'.repeat(20), source: 'ciphertrade', revision: local, logoUrl: 'https://example.org/logo.png' } };
+  check([...anchored.records, logo]);
+  assert.throws(() => check([...anchored.records, { ...logo, payload: { ...logo.payload, revision: 'e'.repeat(40) } }]), /local record revision/);
+  check(anchored.records.map(row => row.kind !== 'token' ? row
+    : { ...row, payload: { ...row.payload as object, spam: true, logoUrl: 'https://example.org/logo.png' } }));
+  for (const extra of [
+    { ...app, payload: { ...app.payload, verified: true } },
+    { kind: 'descriptor' as const, scope: 'position-actions:v1:1', payload: {} },
+    { kind: 'classification' as const, scope: '1:' + payload.address, payload: {} },
+    { kind: 'networks' as const, scope: 'new-network', payload: {} },
+  ]) assert.throws(() => check([...anchored.records, extra]), /requires review/);
+  assert.throws(() => check(anchored.records.filter(row => row.scope !== 'domains')), /Missing/);
+  assert.throws(() => check(anchored.records.map(row => row.scope === 'chains' ? { ...row, payload: {} } : row)), /requires review/);
+  assert.throws(() => check([...anchored.records, solana[1]!]), /Solana feed/);
+});
 
 test('only explicit review adds Solana feeds; routine updates follow the authenticated release', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solana-review-'));
@@ -112,8 +186,7 @@ test('Jupiter activation is separately reviewed, follows signed content and neve
   await fs.writeFile(path.join(asset, 'info.json'), JSON.stringify({ type: 'SPL', id: mint, symbol: 'TW', decimals: 6, status: 'active' }));
   await fs.writeFile(path.join(dir, 'solana.mainnet.json'), JSON.stringify({ network: SOLANA_MAINNET, assets: SOLANA_MAINNET_ASSETS }));
   const batch = (base: ReturnType<typeof previous>): PreparedPublication => ({
-    ...prepared, records: [...prepared.records], baseDigest: base.contentDigest,
-    sources: Object.entries(config.revisions).map(([name, revision]) => ({ name, revision })),
+    ...anchored, records: [...anchored.records], baseDigest: base.contentDigest, sources: [...sources],
   });
   const feed = Array.from({ length: 3000 }, (_, i) => ({ id: i ? ethers.encodeBase58(ethers.toBeHex(i, 32)) : mint,
     symbol: 'JUPITER', decimals: 6, tokenProgram: SOLANA_MAINNET_ASSETS.tokens[0]!.program, isVerified: true, tags: ['verified'] }));
@@ -135,6 +208,7 @@ test('Jupiter activation is separately reviewed, follows signed content and neve
     ...options, mode: 'changes', previous: base, reviewed: candidate, approvedDigest: preparedDigest(candidate),
   });
   const approved = approve(reviewed);
+  assert.throws(() => assertUpstreamSnapshot(reviewed, twOnly, local, trust()), /sources/);
   assert.throws(() => approve({ ...reviewed, sources: initial.sources }), /Jupiter source/);
   const tampered = structuredClone(reviewed);
   const changed = tampered.records.find(row => row.scope === solanaTokenScope(mint))!;
@@ -148,6 +222,7 @@ test('Jupiter activation is separately reviewed, follows signed content and neve
   const active = verifyPrevious(wire, roots, now);
   const refresh = batch(active);
   await prepareSolanaChanges(refresh, active, config, false, false, request);
+  assertUpstreamSnapshot(refresh, active, local, trust());
   assert.deepEqual(refresh.records, reviewed.records);
   assert.deepEqual(refresh.sources, reviewed.sources);
   assert.equal(requests, 2);

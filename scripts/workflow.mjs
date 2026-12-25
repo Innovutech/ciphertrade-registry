@@ -4,9 +4,29 @@ import { ethers } from 'ethers';
 import { latestPublication } from './latest-publication.mjs';
 import { artifactJson, encodePrepared, decodePrepared, decodeSignedPart } from '../src/publicationArtifacts.ts';
 import { PUBLICATION_LIFETIME, assertRecordPublication } from '../src/publicationValidity.ts';
+import { assertApprovedTrust, assertUpstreamSnapshot, publicationPath } from '../src/publicationApproval.ts';
 
 const mode = process.argv[2];
 const json = async file => JSON.parse(await fs.readFile(file, 'utf8'));
+
+function localRevision(prepared) {
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const local = prepared.sources.filter(source => source.name === 'curated');
+  if (!/^[a-f0-9]{40}$/.test(revision) || local.length !== 1 || local[0].revision !== revision
+    || (process.env.GITHUB_ACTIONS === 'true' && revision !== process.env.GITHUB_SHA)) {
+    throw new Error('Prepared local revision does not match the workflow checkout');
+  }
+  return revision;
+}
+
+function reviewWaiting() {
+  // An explicit first-feed review can be pending even at an approved commit.
+  const runs = JSON.parse(execFileSync('gh', ['run', 'list', '--workflow', 'publish.yml', '--branch', 'main',
+    '--status', 'waiting', '--limit', '1', '--json', 'databaseId'], { encoding: 'utf8', timeout: 30000 }));
+  if (!Array.isArray(runs)) throw new Error('Invalid pending review response');
+  return runs.length > 0;
+}
+
 await fs.mkdir('work', { recursive: true });
 if (mode === 'prepare') {
   if (process.env.GITHUB_RUN_ATTEMPT && process.env.GITHUB_RUN_ATTEMPT !== '1') throw new Error('Start a new change-review run instead of re-importing sources into an existing approval');
@@ -38,23 +58,37 @@ if (mode === 'prepare') {
   const context = await publicationReviewContext(prepared, previous);
   const report = publicationReport(prepared, previous ?? undefined, context);
   const changed = !previous || report.added.length + report.changed.length + report.removed.length > 0;
+  const revision = localRevision(prepared);
+  let path = publicationPath({ previous, revision, changed,
+    scheduled: process.env.GITHUB_EVENT_NAME === 'schedule', enabled: !process.env.METADATA_UPSTREAM_PAUSED,
+    requestFeed: process.env.INCLUDE_SOLANA_V1 === 'true' || process.env.INCLUDE_JUPITER_VERIFIED === 'true' });
+  if (path === 'upstream' && reviewWaiting()) path = 'deferred';
+  if (path === 'upstream') assertUpstreamSnapshot(prepared, previous, revision, await json('trust/policy.json'));
   await fs.writeFile('work/review.json', JSON.stringify(report, null, 2));
-  await fs.writeFile('work/review.md', renderPublicationReview(report, digest));
-  await fs.appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\nchanged=${changed}\n`);
-  await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, renderPublicationReview(report, digest, true));
+  await fs.writeFile('work/review.md', renderPublicationReview(report, digest, false, path));
+  await fs.appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\npath=${path}\n`);
+  await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, renderPublicationReview(report, digest, true, path));
 } else if (mode === 'finalize') {
   const { finalizePublication } = await import('../src/publicationLifecycle.ts');
   const { preparedDigest } = await import('../src/publisher.ts');
   const roots = (await json('trust/roots.json')).keys;
   const previous = await latestPublication(roots);
   const publicationMode = process.env.PUBLICATION_MODE;
-  if (!['changes', 'renewal'].includes(publicationMode)) throw new Error('Invalid publication mode');
-  const prepared = finalizePublication({ mode: publicationMode, previous, roots, trust: await json('trust/policy.json'),
-    ...(publicationMode === 'changes' ? { reviewed: decodePrepared(await json('work/prepared.json')), approvedDigest: process.env.APPROVED_DIGEST } : {}) });
+  if (!['changes', 'upstream', 'renewal'].includes(publicationMode)) throw new Error('Invalid publication mode');
+  const trust = await json('trust/policy.json');
+  if (publicationMode === 'renewal') assertApprovedTrust(previous, trust);
+  const reviewed = publicationMode === 'renewal' ? null : decodePrepared(await json('work/prepared.json'));
+  if (publicationMode === 'upstream') {
+    if (process.env.METADATA_UPSTREAM_PAUSED || reviewWaiting()) throw new Error('Automatic publication paused or manual review pending');
+    assertUpstreamSnapshot(reviewed, previous, localRevision(reviewed), trust);
+  }
+  const prepared = finalizePublication({ mode: publicationMode === 'renewal' ? 'renewal' : 'changes', previous, roots, trust,
+    ...(publicationMode === 'renewal' ? {} : { reviewed, approvedDigest: process.env.APPROVED_DIGEST }) });
   await fs.writeFile('work/prepared.json', artifactJson(encodePrepared(prepared)));
   const digest = preparedDigest(prepared);
   await fs.appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\nsequence=${prepared.sequence}\n`);
-  await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${publicationMode === 'renewal' ? 'Approved catalog renewal' : 'Approved changes'}\n\nSnapshot: \`${digest}\`\n\nRecords: ${prepared.records.length}. Publication version: ${prepared.sequence}.\n`);
+  const title = { renewal: 'Approved catalog renewal', changes: 'Approved changes', upstream: 'Automatic upstream refresh' }[publicationMode];
+  await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${title}\n\nSnapshot: \`${digest}\`\n\nRecords: ${prepared.records.length}. Publication version: ${prepared.sequence}.\n`);
 } else if (mode === 'sign-config') {
   const roles = { tokens: ['token', 'asset'], descriptors: ['descriptor'], configuration: ['networks', 'domains', 'classification'] };
   const kinds = roles[process.env.METADATA_ROLE];
