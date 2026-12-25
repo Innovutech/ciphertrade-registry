@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { notifyApproval, finishApproval, preparationFailed } from '../scripts/approval-notification.mjs';
+import { notifyApproval, finishApproval, preparationFailed, upstreamFailed } from '../scripts/approval-notification.mjs';
 
 const context = { repository: 'example/registry', runId: '101', runNumber: 5, digest: `0x${'a'.repeat(64)}` };
 const reviewers = ['reviewer'];
@@ -11,14 +11,20 @@ const report = {
   changes: [{ id: 'token:1:existing', fields: [{ path: '/name', before: 'old', after: '@outsider ``` </details>' }] }],
   additions: [{ id: 'token:1:new' }], removals: [],
 };
+const empty = { ...report, added: [], changed: [], removed: [], changes: [], additions: [], summary: { logoUrlsChanged: 0 } };
 
 function fixture() {
   const issues: any[] = [], calls: any[] = [], comments: any[] = [];
   const api = async (method: string, path: string, body?: any) => {
     calls.push({ method, path, body });
-    if (method === 'GET') return path.includes('/comments?') ? comments.map(body => ({ body, user: { login: 'github-actions[bot]' } })) : structuredClone(issues);
+    if (method === 'GET' && path.includes('/comments?')) {
+      return calls.filter(call => call.method === 'POST' && call.path === path.split('?')[0])
+        .map(call => ({ body: call.body.body, user: { login: 'github-actions[bot]' } }));
+    }
+    if (method === 'GET') return structuredClone(issues);
     if (path === 'issues' && method === 'POST') {
-      const issue = { number: issues.length + 1, html_url: 'https://github.com/example/registry/issues/1', state: 'open', user: { login: 'github-actions[bot]' }, ...body };
+      const number = issues.length + 1;
+      const issue = { number, html_url: `https://github.com/example/registry/issues/${number}`, state: 'open', user: { login: 'github-actions[bot]' }, ...body };
       issues.unshift(issue);
       return structuredClone(issue);
     }
@@ -41,6 +47,8 @@ test('an approval issue contains the exact digest, changes and reviewer notifica
   assert.ok(issue.body.includes('actions/runs/101#artifacts'));
   assert.ok(issue.body.includes('compare/' + 'b'.repeat(40)));
   assert.ok(issue.body.includes('@reviewer'));
+  assert.match(issue.body, /scheduled upstream-only updates.*never supersede a pending manual review/);
+  assert.doesNotMatch(issue.body, /every exact logo URL edit require approval/);
   assert.ok(!issue.body.includes('@outsider'));
   assert.ok(!issue.body.includes('``` </details>'));
   assert.ok(issue.body.includes('\\u0040outsider'));
@@ -111,12 +119,27 @@ test('a failed publication leaves a visible open request and alerts its reviewer
 
 test('a no-change preparation creates no issue and closes an obsolete request', async () => {
   const f = fixture();
-  const empty = { ...report, added: [], changed: [], removed: [] };
   await notifyApproval(f.api, context, empty, reviewers);
   assert.equal(f.issues.length, 0);
   await notifyApproval(f.api, context, report, reviewers);
-  await notifyApproval(f.api, { ...context, runId: '102', runNumber: 6 }, empty, reviewers);
+  await notifyApproval(f.api, { ...context, runId: '102', runNumber: 6, reviewRequired: false }, empty, reviewers);
   await finishApproval(f.api, context, 'cancelled', reviewers);
+  assert.equal(f.issues[0].state, 'closed');
+});
+
+test('required source-only review opens a manual request once even with zero payload changes', async () => {
+  const f = fixture();
+  const required = { ...context, reviewRequired: true };
+  const issue = await notifyApproval(f.api, required, empty, reviewers);
+  assert.match(issue.title, /local source inputs changed/);
+  assert.match(issue.body, /Awaiting approval/);
+  assert.match(issue.body, /0 added, 0 changed, 0 removed/);
+  assert.match(issue.body, /@reviewer.*no payload changes/);
+  assert.ok(issue.body.includes(context.digest));
+  await notifyApproval(f.api, required, empty, reviewers);
+  assert.equal(f.issues.length, 1);
+  assert.equal(f.comments.length, 0);
+  await finishApproval(f.api, required, 'success', reviewers, '999');
   assert.equal(f.issues[0].state, 'closed');
 });
 
@@ -165,4 +188,38 @@ test('a failed newer preparation alerts once without destroying an earlier valid
   assert.equal(f.issues[0].body, before);
   assert.equal(f.comments.length, 1);
   assert.ok(f.comments[0].includes('@reviewer'));
+});
+
+test('automatic upstream failure alerts are independent of pending manual review in both directions', async () => {
+  const f = fixture();
+  const manual = await notifyApproval(f.api, context, report, reviewers);
+  const failed = { repository: context.repository, runId: '102', runNumber: 6 };
+  const upstream = await upstreamFailed(f.api, failed, reviewers);
+  await upstreamFailed(f.api, failed, reviewers);
+  assert.equal(f.issues.length, 2);
+  assert.deepEqual(f.issues[1], manual);
+  assert.deepEqual(upstream.assignees, reviewers);
+  assert.match(upstream.body, /@reviewer.*signing or publication failed.*actions\/runs\/102/);
+  assert.match(upstream.body, /not an approval request/);
+  assert.equal(f.comments.length, 0);
+  await finishApproval(f.api, context, 'success', reviewers, '999');
+  assert.equal(f.issues[1].state, 'closed');
+  assert.deepEqual(f.issues[0], upstream);
+});
+
+test('upstream failures reuse one issue, notify once per run and ignore stale runs and closed retries', async () => {
+  const f = fixture();
+  await upstreamFailed(f.api, context, reviewers);
+  f.issues[0].state = 'closed';
+  await upstreamFailed(f.api, context, reviewers);
+  assert.equal(f.issues[0].state, 'closed');
+  const newer = { ...context, runId: '102', runNumber: 6 };
+  await upstreamFailed(f.api, newer, reviewers);
+  await upstreamFailed(f.api, newer, reviewers);
+  await upstreamFailed(f.api, context, reviewers);
+  assert.equal(f.issues.length, 1);
+  assert.equal(f.issues[0].state, 'open');
+  assert.match(f.issues[0].body, /actions\/runs\/102/);
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0], /@reviewer.*actions\/runs\/102/);
 });

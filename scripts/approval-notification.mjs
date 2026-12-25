@@ -3,17 +3,19 @@ import { pathToFileURL } from 'node:url';
 
 const marker = '<!-- metadata-publication-approval:v1 -->';
 const statePattern = /<!-- metadata-approval-state (\{[^\n]+\}) -->/;
+const upstreamMarker = '<!-- metadata-upstream-publication:v1 -->';
+const upstreamStatePattern = /<!-- metadata-upstream-state (\{[^\n]+\}) -->/;
 const bot = 'github-actions[bot]';
 const repositories = { trustWallet: 'trustwallet/assets', registry: 'ethereum/clear-signing-erc7730-registry' };
 
-function stateOf(issue) {
-  try { return JSON.parse(issue.body.match(statePattern)?.[1] ?? 'null'); } catch { return null; }
+function stateOf(issue, pattern = statePattern) {
+  try { return JSON.parse(issue.body.match(pattern)?.[1] ?? 'null'); } catch { return null; }
 }
 
-async function findIssue(api) {
+async function findIssue(api, issueMarker = marker, pattern = statePattern) {
   for (let page = 1; page <= 10; page++) {
     const issues = await api('GET', `issues?state=all&sort=updated&direction=desc&per_page=100&page=${page}`);
-    const found = issues.find(issue => !issue.pull_request && issue.user?.login === bot && issue.body?.startsWith(marker) && stateOf(issue));
+    const found = issues.find(issue => !issue.pull_request && issue.user?.login === bot && issue.body?.startsWith(issueMarker) && stateOf(issue, pattern));
     if (found) return found;
     if (issues.length < 100) return null;
   }
@@ -70,8 +72,8 @@ function bodyFor(context, report, state) {
   const text = JSON.stringify(preview, (_key, value) => typeof value === 'string' && value.length > 240 ? `${value.slice(0, 240)}…` : value, 2)
     .slice(0, 16000).replaceAll('@', '\\u0040').replaceAll('`', '\\u0060').replaceAll('<', '\\u003c');
   lines.push('', '<details><summary>Before/after preview (complete values are in review.json)</summary>', '', '```json', text, '```', '', '</details>', '',
-    'One approval covers this exact batch. New tokens and every exact logo URL edit require approval. Renewals continue automatically with the last approved contents.', '',
-    'A newer prepared batch supersedes earlier unapproved requests. The comparison always uses the last published catalog; committed fixes remain in the repository.', '',
+    'One approval covers this exact batch. Local changes require manual approval even when only source inputs change and the payload is unchanged.', '',
+    'Routine scheduled upstream-only updates from Trust Wallet, Jupiter and ERC-7730 publish automatically and never supersede a pending manual review.', '',
     'GitHub inbox, email and mobile delivery follow your personal notification settings.');
   return lines.join('\n');
 }
@@ -84,7 +86,7 @@ export async function notifyApproval(api, context, report, reviewers) {
   const old = issue && stateOf(issue);
   if (old && old.runNumber > context.runNumber) return issue;
   const changed = report.added.length + report.changed.length + report.removed.length > 0;
-  if (!changed) {
+  if (!changed && context.reviewRequired !== true) {
     if (!issue) return issue;
     const state = { runId: context.runId, runNumber: context.runNumber, digest: context.digest, phase: 'no-changes' };
     const body = issue.body.replace(statePattern, `<!-- metadata-approval-state ${JSON.stringify(state)} -->`)
@@ -94,11 +96,12 @@ export async function notifyApproval(api, context, report, reviewers) {
   }
   const state = { runId: context.runId, runNumber: context.runNumber, digest: context.digest, phase: 'waiting' };
   const body = bodyFor(context, report, state);
-  const title = `Metadata approval needed: ${counts(report)}`;
+  const summary = changed ? counts(report) : 'local source inputs changed (no payload changes)';
+  const title = `Metadata approval needed: ${summary}`;
   const mention = reviewers.map(login => `@${login}`).join(' ');
   const alertMarker = `<!-- metadata-approval-alert ${context.runId}:${context.digest} -->`;
-  const alert = `${alertMarker}\n${mention} — metadata approval needed: **${counts(report)}**.\n\n[Review this batch](https://github.com/${context.repository}/actions/runs/${context.runId}) · [Complete before/after report](https://github.com/${context.repository}/actions/runs/${context.runId}#artifacts)\n\nSnapshot: \`${context.digest}\`. This request supersedes earlier unapproved batches.`;
-  if (old?.runId === context.runId && old.digest === context.digest) {
+  const alert = `${alertMarker}\n${mention} — metadata approval needed: **${summary}**.\n\n[Review this batch](https://github.com/${context.repository}/actions/runs/${context.runId}) · [Complete before/after report](https://github.com/${context.repository}/actions/runs/${context.runId}#artifacts)\n\nSnapshot: \`${context.digest}\`. This request supersedes earlier manual review requests.`;
+  if (old?.runId === context.runId && old.digest === context.digest && old.phase !== 'no-changes') {
     await alertReviewer(api, issue, alertMarker, alert);
     return issue;
   }
@@ -126,10 +129,14 @@ export async function finishApproval(api, context, result, reviewers, sequence) 
   return api('PATCH', `issues/${issue.number}`, { body, title: published ? 'Metadata publication: published' : 'Metadata publication needs attention', state: published ? 'closed' : 'open', ...(published ? { state_reason: 'completed' } : {}) });
 }
 
-export async function preparationFailed(api, context, reviewers) {
+function validateFailureContext(context, reviewers) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(context.repository) || !/^[1-9][0-9]*$/.test(context.runId)
     || !Number.isSafeInteger(context.runNumber) || context.runNumber < 1 || !reviewers.length
     || reviewers.some(login => !/^[A-Za-z0-9-]+$/.test(login))) throw new Error('Invalid failure notification context');
+}
+
+export async function preparationFailed(api, context, reviewers) {
+  validateFailureContext(context, reviewers);
   const issue = await findIssue(api);
   const old = issue && stateOf(issue);
   if (old && old.runNumber > context.runNumber) return issue;
@@ -144,6 +151,29 @@ export async function preparationFailed(api, context, reviewers) {
   const body = `${marker}\n<!-- metadata-approval-state ${JSON.stringify(state)} -->\n\n**Status:** Preparation failed; no new batch is ready for approval.\n\n[Inspect the failed preparation](${url}).\n\n${alert}`;
   if (!issue) return api('POST', 'issues', { title: 'Metadata preparation needs attention', body, assignees: reviewers });
   const updated = await api('PATCH', `issues/${issue.number}`, { title: 'Metadata preparation needs attention', body: body.replace(`\n\n${alert}`, ''), state: 'open', assignees: reviewers });
+  await alertReviewer(api, updated, alertMarker, alert);
+  return updated;
+}
+
+export async function upstreamFailed(api, context, reviewers) {
+  validateFailureContext(context, reviewers);
+  const { repository, runId, runNumber } = context;
+  const issue = await findIssue(api, upstreamMarker, upstreamStatePattern);
+  const old = issue && stateOf(issue, upstreamStatePattern);
+  if (old?.runNumber > runNumber) return issue;
+  const url = `https://github.com/${repository}/actions/runs/${runId}`;
+  const alertMarker = `<!-- metadata-upstream-failure ${runId} -->`;
+  const alert = `${alertMarker}\n${reviewers.map(login => `@${login}`).join(' ')}: automatic upstream metadata signing or publication failed. [Inspect the failed run](${url}).`;
+  if (old?.runId === runId) {
+    if (issue.state === 'open') await alertReviewer(api, issue, alertMarker, alert);
+    return issue;
+  }
+  const title = 'Automatic upstream metadata publication needs attention';
+  const body = [upstreamMarker, `<!-- metadata-upstream-state ${JSON.stringify({ runId, runNumber })} -->`, '',
+    `**Status:** Automatic upstream signing or publication failed. [Inspect the failed run](${url}).`, '',
+    'This is not an approval request. Pending manual reviews are unchanged.'].join('\n');
+  if (!issue) return api('POST', 'issues', { title, body: `${body}\n\n${alert}`, assignees: reviewers });
+  const updated = await api('PATCH', `issues/${issue.number}`, { title, body, state: 'open', assignees: reviewers });
   await alertReviewer(api, updated, alertMarker, alert);
   return updated;
 }
@@ -169,14 +199,17 @@ export async function githubNotificationContext() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { api, repository, reviewers } = await githubNotificationContext();
-  const context = { repository, runId: process.env.GITHUB_RUN_ID, runNumber: Number(process.env.GITHUB_RUN_NUMBER), digest: process.env.APPROVED_DIGEST };
+  const context = { repository, runId: process.env.GITHUB_RUN_ID, runNumber: Number(process.env.GITHUB_RUN_NUMBER),
+    digest: process.env.APPROVED_DIGEST, reviewRequired: process.env.REVIEW_REQUIRED === 'true' };
   let issue;
   if (process.argv[2] === 'ready') issue = await notifyApproval(api, context, JSON.parse(await fs.readFile('work/review.json', 'utf8')), reviewers);
   else if (process.argv[2] === 'finish') issue = await finishApproval(api, context, process.env.PUBLICATION_RESULT, reviewers, process.env.PUBLICATION_SEQUENCE);
   else if (process.argv[2] === 'failed') issue = await preparationFailed(api, context, reviewers);
+  else if (process.argv[2] === 'upstream-failed') issue = await upstreamFailed(api, context, reviewers);
   else throw new Error('Unknown notification command');
   if (issue) {
-    console.log(`Approval issue: ${issue.html_url}`);
-    if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `Approval tracking: [#${issue.number}](${issue.html_url})\n`);
+    const label = process.argv[2] === 'upstream-failed' ? 'Upstream failure' : 'Approval';
+    console.log(`${label} issue: ${issue.html_url}`);
+    if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `${label} tracking: [#${issue.number}](${issue.html_url})\n`);
   }
 }

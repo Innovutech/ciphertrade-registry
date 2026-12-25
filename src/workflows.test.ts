@@ -37,12 +37,35 @@ test('change approval and renewal are independent entry points with one serializ
   assert.doesNotMatch(publish + renew, /group: metadata-publication-write/);
   // Supersession is scoped to unsigned work; it must not cancel a signed writer.
   assert.doesNotMatch(publish, /^concurrency:/m);
-  assert.match(publish, /group: metadata-change-prepare\r?\n      cancel-in-progress: true/);
+  assert.match(publish, /group: metadata-change-prepare-.*github\.event_name == 'schedule'.*'scheduled'.*'local'/);
   assert.equal((publish.match(/group: metadata-change-review-gate/g) ?? []).length, 2);
   assert.match(publish, /needs: \[prepare, notify\]/);
   assert.match(publish, /node scripts\/approval-notification\.mjs ready/);
   assert.match(publish, /node scripts\/approval-notification\.mjs finish/);
   assert.match(publish, /needs\.publish\.outputs\.sequence/);
+});
+
+test('only upstream refreshes bypass the reviewer and they share the protected signing pipeline', async () => {
+  const read = (file: string) => fs.readFile(new URL('../' + file, import.meta.url), 'utf8');
+  const publish = await read('.github/workflows/publish.yml');
+  const sign = await read('.github/workflows/sign-publication.yml');
+  const script = await read('scripts/workflow.mjs');
+  assert.doesNotMatch(publish.split('  workflow_dispatch:')[0], /paths:/);
+  assert.match(publish, /path: \$\{\{ steps.digest.outputs.path \}\}/);
+  assert.match(publish, /needs.prepare.result == 'success' && github.event_name != 'schedule'/);
+  assert.match(publish, /REVIEW_REQUIRED: .*needs.prepare.outputs.path == 'review'/);
+  assert.match(publish, /review:\s+needs: \[prepare, notify\]\s+if: needs.prepare.outputs.path == 'review'/);
+  const auto = publish.slice(publish.indexOf('  upstream:'), publish.indexOf('  finish:'));
+  assert.match(auto, /needs: prepare\s+if: needs.prepare.outputs.path == 'upstream' && vars.METADATA_UPSTREAM_PAUSED == ''/);
+  assert.match(auto, /uses: .\/.github\/workflows\/sign-publication.yml/);
+  assert.match(auto, /mode: upstream\s+approved-digest: .*needs.prepare.outputs.digest/);
+  assert.doesNotMatch(auto, /environment:|issues: write|review.result/);
+  assert.match(publish, /if: needs.upstream.result == 'failure'\s+run: node scripts\/approval-notification.mjs upstream-failed/);
+  assert.match(sign, /if: inputs.mode == 'changes' \|\| inputs.mode == 'upstream'/);
+  assert.match(sign, /METADATA_UPSTREAM_PAUSED: .*vars.METADATA_UPSTREAM_PAUSED/);
+  assert.match(script, /if \(path === 'upstream' && reviewWaiting\(\)\) path = 'deferred'/);
+  assert.match(script, /if \(publicationMode === 'renewal'\) assertApprovedTrust\(previous, trust\)/);
+  assert.match(script, /if \(publicationMode === 'upstream'\)[\s\S]*METADATA_UPSTREAM_PAUSED \|\| reviewWaiting\(\)[\s\S]*assertUpstreamSnapshot\(reviewed, previous, localRevision\(reviewed\), trust\)[\s\S]*finalizePublication\(/);
 });
 
 test('only a manual change review can request new Solana feeds, before the digest is bound', async () => {

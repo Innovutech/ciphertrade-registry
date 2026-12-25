@@ -2,7 +2,6 @@ name: Publish signed metadata
 on:
   push:
     branches: [main]
-    paths: ['catalog/**']
   workflow_dispatch:
     inputs:
       include_solana_v1:
@@ -19,18 +18,18 @@ permissions:
   contents: read
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.METADATA_UPSTREAM_PAUSED == '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: metadata-change-prepare
+      group: metadata-change-prepare-${{ github.event_name == 'schedule' && 'scheduled' || 'local' }}
       cancel-in-progress: true
     permissions:
       contents: read
       actions: read
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
-      changed: ${{ steps.digest.outputs.changed }}
+      path: ${{ steps.digest.outputs.path }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -63,6 +62,7 @@ jobs:
         run: node scripts/workflow.mjs digest
         env:
           GH_TOKEN: ${{ github.token }}
+          METADATA_UPSTREAM_PAUSED: ${{ vars.METADATA_UPSTREAM_PAUSED }}
           INCLUDE_SOLANA_V1: ${{ github.event_name == 'workflow_dispatch' && inputs.include_solana_v1 }}
           INCLUDE_JUPITER_VERIFIED: ${{ github.event_name == 'workflow_dispatch' && inputs.include_jupiter_verified }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -75,7 +75,11 @@ jobs:
           retention-days: 35
   notify:
     needs: prepare
-    if: always() && github.ref == 'refs/heads/main' && (needs.prepare.result == 'success' || needs.prepare.result == 'failure')
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (needs.prepare.result == 'failure' ||
+      (needs.prepare.result == 'success' && github.event_name != 'schedule' &&
+      (needs.prepare.outputs.path == 'review' || needs.prepare.outputs.path == 'unchanged')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -102,13 +106,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_DIGEST: ${{ needs.prepare.outputs.digest }}
+          REVIEW_REQUIRED: ${{ needs.prepare.outputs.path == 'review' }}
       - if: needs.prepare.result == 'failure'
         run: node scripts/approval-notification.mjs failed
         env:
           GH_TOKEN: ${{ github.token }}
   review:
     needs: [prepare, notify]
-    if: needs.prepare.outputs.changed == 'true'
+    if: needs.prepare.outputs.path == 'review'
     runs-on: ubuntu-latest
     environment: metadata-review
     concurrency:
@@ -120,7 +125,7 @@ jobs:
           APPROVED_DIGEST: ${{ needs.prepare.outputs.digest }}
   no-changes:
     needs: [prepare, notify]
-    if: needs.prepare.outputs.changed == 'false'
+    if: needs.prepare.outputs.path == 'unchanged'
     runs-on: ubuntu-latest
     concurrency:
       group: metadata-change-review-gate
@@ -139,9 +144,23 @@ jobs:
     with:
       mode: changes
       approved-digest: ${{ needs.prepare.outputs.digest }}
+  upstream:
+    needs: prepare
+    if: needs.prepare.outputs.path == 'upstream' && vars.METADATA_UPSTREAM_PAUSED == ''
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/sign-publication.yml
+    secrets:
+      METADATA_SIGNING_KEYS: ${{ secrets.METADATA_SIGNING_KEYS }}
+    with:
+      mode: upstream
+      approved-digest: ${{ needs.prepare.outputs.digest }}
   finish:
-    needs: [prepare, notify, review, publish]
-    if: always() && needs.notify.result == 'success' && needs.prepare.outputs.changed == 'true'
+    needs: [prepare, notify, review, publish, upstream]
+    if: >-
+      always() && (needs.upstream.result == 'failure' ||
+      (needs.notify.result == 'success' && needs.prepare.outputs.path == 'review'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -158,7 +177,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.22.1'
-      - run: node scripts/approval-notification.mjs finish
+      - if: needs.upstream.result == 'failure'
+        run: node scripts/approval-notification.mjs upstream-failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: needs.prepare.outputs.path == 'review'
+        run: node scripts/approval-notification.mjs finish
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLICATION_RESULT: ${{ needs.publish.result }}

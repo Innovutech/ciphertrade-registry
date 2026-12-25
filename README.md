@@ -35,7 +35,7 @@ or swap route is enabled by this workflow.
 
 Deploy compatible full-publication readers first. On mainnet, dispatch **Publish
 signed metadata** with `include_jupiter_verified` for the first review. Once
-approved, subsequent change reviews refresh this source automatically. Signing
+approved, subsequent upstream refreshes include this source automatically. Signing
 and renewal never fetch it. For local preparation, append `--jupiter-verified`
 to the command with both Solana flags below.
 
@@ -168,11 +168,45 @@ within the protocol's limits must not require matching edits to test constants.
 
 ## Publishing
 
-Catalog changes require reviewer approval. A separate scheduled workflow renews
-the last approved catalog without importing upstream changes. Both use the same
-serialized signer. Consumers verify short-lived records using trusted public keys;
+Each new local revision requires reviewer approval. Routine upstream updates
+on the approved revision publish automatically. A separate scheduled workflow
+renews the last approved catalog without importing upstream changes. All three
+paths use the same serialized signer. Consumers verify short-lived records using trusted public keys;
 root-authorized publishing keys can have non-expiring authorization.
 Private keys belong in protected signing environments, never in this repository.
+
+### Automatic upstream refresh
+
+- Approve the first batch after merging this workflow through `metadata-review`.
+  Each new `main` commit triggers review, even when only code changes. Approval
+  covers the exact combined snapshot, including any external updates in it.
+- Monday and Thursday at 08:00 UTC, or on explicit dispatch, an upstream-only
+  change can publish without a reviewer prompt. This includes Trust Wallet
+  metadata, logos, spam and unverified dApp discovery, existing Jupiter imports,
+  and display-only ERC-7730 descriptors. It does not activate new feeds.
+- The signed CipherTrade token, asset and dApp revisions identify the approved
+  local commit. Preparation and finalization check it against the checkout and
+  workflow SHA, the authenticated baseline and the protected record set. Neither
+  the trigger, release notes nor unsigned provenance authorize a refresh.
+  Network settings, local token catalogs and classifications, trusted domains,
+  dApp identity, position policies and trust must remain unchanged.
+- Scheduled runs defer when the local revision is not approved or a review is
+  waiting. They do not cancel the review, replace its issue or approve local
+  edits. Use **Run workflow** to request a fresh review after a failed or
+  expired local run. A failed automatic publication alerts reviewers separately.
+- To pause automatic upstream publication, set the repository Actions variable
+  `METADATA_UPSTREAM_PAUSED` to `true`. Remove it to resume (any nonempty value
+  pauses). While paused, dispatching a changed batch requires review. This
+  switch does not disable renewals or recall releases already being signed.
+- Ordinary renewals keep using the signed catalog even while local edits wait.
+  If the trust policy itself changes, publish it through manual review before
+  the next renewal. Automated signing stops instead of adopting unapproved
+  policy changes or falling back to potentially revoked permissions.
+
+Protect changes to the publisher, workflows and trust settings on `main` at
+merge time. The publication gate is not a substitute for review of code that
+implements the gate itself. Upstream metadata can still be wrong: its existing
+validators and source limits run before signing, not a human review of each edit.
 
 ### Record validity and renewal
 
@@ -205,9 +239,8 @@ for consumers to use expired records.
 
 Activation is separate from delivery:
 
-- A code-only push runs CI, not publication. `publish.yml` reacts to `catalog/**`
-  pushes on `main`, explicit dispatch, or Monday/Thursday at 08:00 UTC. It prepares
-  a batch; changed content still requires `metadata-review` approval.
+- `publish.yml` prepares changes for review or automatic upstream refresh as
+  described above. An unchanged approved revision with no content changes is a no-op.
 - `renew.yml` runs Monday/Thursday at 09:00 UTC or by explicit dispatch, only on
   `main` with `METADATA_AUTORENEW_ENABLED=true`. Its next run on this code issues
   the new lifetimes without approving pending changes. A push alone does not
@@ -279,7 +312,7 @@ catalog with a new field, since older consumers reject unknown network fields.
 
 ### Reviewing a change
 
-After preparation, one GitHub issue assigned to the configured reviewers links to
+When a manual review is required, one GitHub issue assigned to the configured reviewers links to
 the exact batch, source comparisons and before/after report. A new candidate
 updates that issue and posts a fresh mention; publication closes it. Enable GitHub
 and email notifications for participating conversations in your personal settings
@@ -288,17 +321,12 @@ job that is still waiting for approval.
 Preparation failures also alert the reviewers, including failures before a report
 can be created; an earlier valid approval request remains available.
 
-New preparations supersede older unsigned preparations and unapproved review jobs.
+New manual preparations supersede older unsigned manual preparations and unapproved review jobs.
 Every comparison is against the last published catalog, so still-needed changes
 remain visible in the latest batch. Already approved signing is serialized
 separately and is not cancelled by a newer review request. A failed preparation
 leaves the previous approval request available. Snapshots and reports are retained
 for 35 days, beyond GitHub's 30-day environment approval wait limit.
-
-Merging a catalog edit automatically prepares a batch and requests approval when
-its contents differ from the published catalog. **Publish signed metadata → Run
-workflow** can also prepare a batch manually. Scheduled preparations check upstream
-sources even when the curated catalog has not changed.
 
 The prepare job's Actions summary links to the baseline release and exact source
 comparisons, counts exact logo URL edits and groups descriptor documents,
@@ -306,10 +334,9 @@ and shows before/after field values. Download the `prepared-metadata` artifact
 for `review.md` (readable report), `review.json` (complete values and scopes), and
 `prepared.json` (the snapshot bound to approval).
 
-Every logo URL edit shows the complete old and new URLs and remains subject to
-the existing manual approval gate. Signing and verification continue to bind the
+Every logo URL edit shows the complete old and new URLs. Signing and verification continue to bind the
 exact URL. Image content is not compared or used to suppress URL changes.
-Schema-reference edits remain visible and also require approval.
+Schema-reference edits remain visible on both automatic and reviewed runs.
 
 Descriptor documents are stored once and referenced by digest in prepared and
 signed-role artifacts, as they already are in published releases. Review JSON

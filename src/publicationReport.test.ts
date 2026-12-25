@@ -43,7 +43,11 @@ test('exact pinned logo URL edits stay in the approval change list and readable 
   const md = renderPublicationReview(report, digest);
   assert.ok(md.includes(logoUrl(oldRevision)));
   assert.ok(md.includes(logoUrl(newRevision)));
-  assert.match(md, /Exact logo URLs changed; approval required \| 1/);
+  assert.match(md, /Exact logo URLs changed \| 1/);
+  const automatic = renderPublicationReview(report, digest, false, 'upstream');
+  assert.match(automatic, /Automatic upstream refresh/);
+  assert.doesNotMatch(automatic, /awaiting approval|requiring approval/);
+  assert.ok(automatic.includes(logoUrl(newRevision)));
 });
 
 test('URL edits preserve the full value even beyond the general summary value limit', () => {
