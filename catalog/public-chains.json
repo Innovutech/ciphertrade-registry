@@ -34,6 +34,7 @@
     "cgCoinId": "ethereum",
     "cgChainId": "optimism",
     "cgTerminalChainId": "optimism",
+    "twChainId": "optimism",
     "feeModel": "op-stack",
     "displayOrder": 6,
     "appContracts": {
@@ -210,6 +211,7 @@
     "cgCoinId": "avalanche-2",
     "cgChainId": "avalanche",
     "cgTerminalChainId": "avalanche",
+    "twChainId": "avalanchec",
     "feeModel": "eip1559",
     "displayOrder": 2,
     "appContracts": {

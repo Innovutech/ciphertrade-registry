@@ -50,6 +50,10 @@
       "verified": true
     },
     {
+      "host": "jup.ag",
+      "name": "Jupiter"
+    },
+    {
       "host": "migrate.fun",
       "name": "Migrate.fun",
       "canonicalUrl": "https://migrate.fun/",
