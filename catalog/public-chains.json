@@ -14,7 +14,7 @@
     "cgTerminalChainId": "eth",
     "twChainId": "ethereum",
     "feeModel": "eip1559",
-    "displayOrder": 1,
+    "displayOrder": 0,
     "appContracts": {
       "chatGCAddress": null,
       "cipherDataGcAddress": null,
@@ -239,7 +239,7 @@
       "privacyRealm": "coti-mainnet"
     },
     "supportsPrivacy": true,
-    "displayOrder": 0,
+    "displayOrder": 1,
     "appContracts": {
       "chatGCAddress": "0xE5101D33986c91565D2C9f8b49AAF0b8FFeE2243",
       "cipherDataGcAddress": "0xFAC1CB50A9503D06B8d9b717C33339414e71dd86",
