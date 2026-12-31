@@ -1,0 +1,11 @@
+[
+  {
+    "tokenAddress": "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82",
+    "tokenSymbol": "CAKE",
+    "name": "PancakeSwap",
+    "cgCoinId": "pancakeswap-token",
+    "logoUrl": "https://assets.coingecko.com/coins/images/12632/large/pancakeswap-cake-logo_%281%29.png?1696512440",
+    "decimals": 18,
+    "verification": "official"
+  }
+]

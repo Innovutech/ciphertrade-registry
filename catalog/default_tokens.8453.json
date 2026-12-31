@@ -14,5 +14,14 @@
     "logoUrl": "https://assets.coingecko.com/coins/images/279/large/ethereum.png?1696501628",
     "decimals": 18,
     "verification": "official"
+  },
+  {
+    "tokenAddress": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+    "tokenSymbol": "cbBTC",
+    "name": "Coinbase Wrapped BTC",
+    "cgCoinId": "coinbase-wrapped-btc",
+    "logoUrl": "https://assets.coingecko.com/coins/images/40143/large/cbbtc.webp?1726136727",
+    "decimals": 8,
+    "verification": "official"
   }
 ]
