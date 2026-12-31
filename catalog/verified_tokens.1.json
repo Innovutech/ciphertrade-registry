@@ -1,0 +1,83 @@
+[
+  {
+    "tokenAddress": "0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9",
+    "tokenSymbol": "AAVE",
+    "name": "Aave",
+    "cgCoinId": "aave",
+    "logoUrl": "https://assets.coingecko.com/coins/images/12645/large/aave-token-round.png?1720472354",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x514910771AF9Ca656af840dff83E8264EcF986CA",
+    "tokenSymbol": "LINK",
+    "name": "Chainlink",
+    "cgCoinId": "chainlink",
+    "logoUrl": "https://assets.coingecko.com/coins/images/877/large/Chainlink_Logo_500.png?1760023405",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984",
+    "tokenSymbol": "UNI",
+    "name": "Uniswap",
+    "cgCoinId": "uniswap",
+    "logoUrl": "https://assets.coingecko.com/coins/images/12504/large/uniswap-logo.png?1720676669",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x5A98FcBEA516Cf06857215779Fd812CA3beF1B32",
+    "tokenSymbol": "LDO",
+    "name": "Lido DAO",
+    "cgCoinId": "lido-dao",
+    "logoUrl": "https://assets.coingecko.com/coins/images/13573/large/Lido_DAO.png?1696513326",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+    "tokenSymbol": "DAI",
+    "name": "Dai",
+    "cgCoinId": "dai",
+    "logoUrl": "https://assets.coingecko.com/coins/images/9956/large/Badge_Dai.png?1696509996",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+    "tokenSymbol": "PYUSD",
+    "name": "PayPal USD",
+    "cgCoinId": "paypal-usd",
+    "logoUrl": "https://assets.coingecko.com/coins/images/31212/large/PYUSD_Token_Logo_2x.png?1765987788",
+    "decimals": 6,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0",
+    "tokenSymbol": "wstETH",
+    "name": "Wrapped stETH",
+    "cgCoinId": "wrapped-steth",
+    "logoUrl": "https://assets.coingecko.com/coins/images/18834/large/wstETH.png?1696518295",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+    "tokenSymbol": "cbBTC",
+    "name": "Coinbase Wrapped BTC",
+    "cgCoinId": "coinbase-wrapped-btc",
+    "logoUrl": "https://assets.coingecko.com/coins/images/40143/large/cbbtc.webp?1726136727",
+    "decimals": 8,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x455e53CBB86018Ac2B8092FdCd39d8444aFFC3F6",
+    "tokenSymbol": "POL",
+    "name": "Polygon Ecosystem Token",
+    "cgCoinId": "polygon-ecosystem-token",
+    "logoUrl": "https://assets.coingecko.com/coins/images/32440/large/pol.png?1759114181",
+    "decimals": 18,
+    "verification": "official"
+  }
+]

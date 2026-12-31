@@ -38,5 +38,14 @@
     "logoUrl": "https://assets.coingecko.com/coins/images/9956/large/Badge_Dai.png?1696509996",
     "decimals": 18,
     "verification": "official"
+  },
+  {
+    "tokenAddress": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+    "tokenSymbol": "WPOL",
+    "name": "Wrapped POL",
+    "cgCoinId": "wmatic",
+    "logoUrl": "https://assets.coingecko.com/coins/images/14073/large/matic.png?1696513797",
+    "decimals": 18,
+    "verification": "official"
   }
 ]

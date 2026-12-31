@@ -4,5 +4,50 @@
     "tokenSymbol": "COTI",
     "decimals": 18,
     "verification": "official"
+  },
+  {
+    "tokenAddress": "0x55d398326f99059fF775485246999027B3197955",
+    "tokenSymbol": "USDT",
+    "name": "Binance-Peg Tether USD",
+    "cgCoinId": "binance-bridged-usdt-bnb-smart-chain",
+    "logoUrl": "https://assets.coingecko.com/coins/images/35021/large/USDT.png?1707233575",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+    "tokenSymbol": "USDC",
+    "name": "Binance-Peg USD Coin",
+    "cgCoinId": "binance-bridged-usdc-bnb-smart-chain",
+    "logoUrl": "https://assets.coingecko.com/coins/images/35220/large/USDC.jpg?1707919050",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+    "tokenSymbol": "WBNB",
+    "name": "Wrapped BNB",
+    "cgCoinId": "wbnb",
+    "logoUrl": "https://assets.coingecko.com/coins/images/12591/large/binance-coin-logo.png?1696512401",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c",
+    "tokenSymbol": "BTCB",
+    "name": "Binance-Peg Bitcoin",
+    "cgCoinId": "binance-bitcoin",
+    "logoUrl": "https://assets.coingecko.com/coins/images/14108/large/Binance-bitcoin.png?1696513829",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+    "tokenSymbol": "ETH",
+    "name": "Binance-Peg Ethereum",
+    "cgCoinId": "binance-peg-weth",
+    "logoUrl": "https://assets.coingecko.com/coins/images/39580/large/weth.png?1723006716",
+    "decimals": 18,
+    "verification": "official"
   }
 ]

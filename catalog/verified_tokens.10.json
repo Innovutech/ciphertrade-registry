@@ -1,0 +1,20 @@
+[
+  {
+    "tokenAddress": "0x350a791Bfc2C21F9Ed5d10980Dad2e2638ffa7f6",
+    "tokenSymbol": "LINK",
+    "name": "Chainlink",
+    "cgCoinId": "chainlink",
+    "logoUrl": "https://assets.coingecko.com/coins/images/877/large/Chainlink_Logo_500.png?1760023405",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x1F32b1c2345538c0c6f582fCB022739c4A194Ebb",
+    "tokenSymbol": "wstETH",
+    "name": "Wrapped stETH",
+    "cgCoinId": "superbridge-bridged-wsteth-optimism",
+    "logoUrl": "https://assets.coingecko.com/coins/images/53104/large/superbridge-bridged-wsteth-optimism.webp?1735228418",
+    "decimals": 18,
+    "verification": "official"
+  }
+]

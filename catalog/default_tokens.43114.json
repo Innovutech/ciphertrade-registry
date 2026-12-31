@@ -30,5 +30,14 @@
     "logoUrl": "https://assets.coingecko.com/coins/images/7598/large/WBTCLOGO.png",
     "decimals": 8,
     "verification": "official"
+  },
+  {
+    "tokenAddress": "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7",
+    "tokenSymbol": "WAVAX",
+    "name": "Wrapped AVAX",
+    "cgCoinId": "wrapped-avax",
+    "logoUrl": "https://assets.coingecko.com/coins/images/15075/large/wrapped-avax.png?1696514734",
+    "decimals": 18,
+    "verification": "official"
   }
 ]

@@ -14,5 +14,32 @@
     "logoUrl": "https://assets.coingecko.com/coins/images/279/large/ethereum.png?1696501628",
     "decimals": 18,
     "verification": "official"
+  },
+  {
+    "tokenAddress": "0x4200000000000000000000000000000000000042",
+    "tokenSymbol": "OP",
+    "name": "Optimism",
+    "cgCoinId": "optimism",
+    "logoUrl": "https://assets.coingecko.com/coins/images/25244/large/Token.png?1774456081",
+    "decimals": 18,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x01bFF41798a0BcF287b996046Ca68b395DbC1071",
+    "tokenSymbol": "USDT0",
+    "name": "USDT0",
+    "cgCoinId": "usdt0",
+    "logoUrl": "https://assets.coingecko.com/coins/images/53705/large/usdt0.jpg?1737086183",
+    "decimals": 6,
+    "verification": "official"
+  },
+  {
+    "tokenAddress": "0x68f180fcCe6836688e9084f035309E29Bf0A2095",
+    "tokenSymbol": "WBTC",
+    "name": "Wrapped Bitcoin",
+    "cgCoinId": "wrapped-bitcoin",
+    "logoUrl": "https://assets.coingecko.com/coins/images/7598/large/WBTCLOGO.png?1764496367",
+    "decimals": 8,
+    "verification": "official"
   }
 ]
