@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ethers } from 'ethers';
 import { metadataDigest, signatureDigest, SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
   SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE,
-  solanaTokenScope, type MetadataKind, type TrustPayload } from './protocol.ts';
+  ARTWORK_POLICY_SCOPE, solanaTokenScope, type MetadataKind, type TrustPayload } from './protocol.ts';
 import { artifactJson, encodeSignedPart, decodeSignedPart, decodePrepared, MAX_PUBLICATION_RECORDS } from './publicationArtifacts.ts';
 import { publicationReport, renderPublicationReview } from './publicationReport.ts';
 import { signTrust, signPublication, preparedDigest, compactPublication, type PreparedPublication } from './publisher.ts';
@@ -28,9 +28,10 @@ const policy: TrustPayload = { schema: 2, sequence: 1, issuedAt: now - 1000, exp
   minimumSequences: { token: 1, asset: 1, descriptor: 1, networks: 1, domains: 1, classification: 1 } };
 const trust = (p = policy) => signTrust(p, 'root', root.privateKey);
 const prepared: PreparedPublication = { schema: 1, sequence: 2, issuedAt: now, expiresAt: now + 60000,
-  sources: [{ name: 'fixture', revision: 'a'.repeat(40) }], records: [{ kind: 'token', scope: `1:${payload.address}`, payload }, ...emptyConfigurationFixture()] };
+  sources: [{ name: 'fixture', revision: 'a'.repeat(40) }], records: [{ kind: 'token', scope: `1:${payload.address}`, payload }, ...emptyConfigurationFixture(),
+    { kind: 'networks', scope: ARTWORK_POLICY_SCOPE, payload: { version: 1, rules: [] } }] };
 const publication = () => signPublication(prepared, preparedDigest(prepared), trust(), roots, { token: key.privateKey, configuration: configurationKey.privateKey });
-const previous = () => verifyPrevious(publication(), roots, now);
+const previous = () => verifyPrevious(compactPublication(publication()), roots, now);
 
 const mint = ethers.encodeBase58('0x' + 'ab'.repeat(32));
 const spl = { network: 'mainnet', mint, symbol: 'TEST', decimals: 6, spam: true, source: 'trustwallet', revision: 'a'.repeat(40) };
@@ -314,7 +315,7 @@ test('mainnet changes preserve separate v1 sections and renew the authenticated 
 test('Devnet assets upgrade a v1 publication without changing legacy renewal or allowing a later downgrade', () => {
   const previous = verifyPrevious(publishMixed(), roots, now);
   const options = { roots, trust: trust(), now, previous };
-  assert.deepEqual(finalizePublication({ ...options, mode: 'renewal' }).records, mixed.records);
+  assert.equal(catalogDigest(finalizePublication({ ...options, mode: 'renewal' }).records), catalogDigest(mixed.records));
   const assets = { kind: 'networks' as const, scope: SOLANA_DEVNET_ASSETS_SCOPE, payload: SOLANA_DEVNET_ASSETS };
   const reviewed = { ...mixed, baseDigest: previous.contentDigest, records: [...mixed.records, assets] };
   const approvedDigest = preparedDigest(reviewed);
@@ -403,7 +404,7 @@ test('old signed configuration authenticates change-review history but cannot be
   const reviewed = { ...prepared, baseDigest: old.contentDigest };
   const next = finalizePublication({ mode: 'changes', previous: old, reviewed, approvedDigest: preparedDigest(reviewed), roots, trust: trust(), now });
   const published = signPublication(next, preparedDigest(next), trust(), roots, { token: key.privateKey, configuration: configurationKey.privateKey });
-  assert.ok(verifyPrevious(published, roots, now).sequence > old.sequence);
+  assert.ok(verifyPrevious(compactPublication(published), roots, now).sequence > old.sequence);
 });
 
 test('historical config still rejects modified payloads, forged proofs, wrong roles and mixed schemas', () => {
@@ -440,10 +441,10 @@ test('unattended renewal cannot import an unsigned candidate or bootstrap withou
   assert.throws(() => finalizePublication({ mode: 'renewal', previous: previous(), roots, trust: trust(), now, approvedDigest: preparedDigest(prepared) }), /only/);
   const tampered = structuredClone(publication());
   tampered.records[0]!.payload = { ...payload, decimals: 18 };
-  assert.throws(() => verifyPrevious(tampered, roots), /digest/);
+  assert.throws(() => verifyPrevious(compactPublication(tampered), roots), /digest/);
   const duplicate = publication();
   duplicate.records.push(duplicate.records[0]!);
-  assert.throws(() => verifyPrevious(duplicate, roots), /Duplicate/);
+  assert.throws(() => verifyPrevious(compactPublication(duplicate), roots), /Duplicate/);
 });
 
 test('renewal leaves awaiting additions and the review digest untouched', () => {
@@ -464,7 +465,7 @@ test('renewal leaves awaiting additions and the review digest untouched', () => 
 
 test('expired prior data still needs authentic proofs and current authority for renewal', () => {
   const future = now + 86400000;
-  const old = publication();
+  const old = compactPublication(publication());
   const prior = verifyPrevious(old, roots, future);
   const invalid = structuredClone(old);
   invalid.records[0]!.signature = root.sign(signatureDigest('record', invalid.records[0]!.statement)).compactSerialized;

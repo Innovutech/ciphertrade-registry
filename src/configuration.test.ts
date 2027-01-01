@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
 import {
-  KINDS, MAX_HEADER_BYTES, NETWORK_CHAIN_SCOPES, MetadataVerifier, canonicalMetadata, decodeMetadataHeader,
+  ARTWORK_POLICY_SCOPE, KINDS, MAX_HEADER_BYTES, NETWORK_CHAIN_SCOPES, MetadataVerifier, canonicalMetadata, decodeMetadataHeader,
   encodeMetadataHeader, metadataDigest, networkConfigScope, signatureDigest, validateConfigurationPublication,
   validateCotiBridgeRoutesPayload, validateDomainPayload, validateNetworkConfigurationPayload,
   validatePrivacyBridgesPayload, validatePublicNetworkPayload, validateTokenCatalogPayload,
@@ -275,10 +275,72 @@ test('domain publication uses exact and wildcard-plus-apex host patterns, never 
   assert.throws(() => validateDomainPayload({ patterns: [], origins: [] }), /format/);
 });
 
+test('artwork is a closed display-only allowlist, separate from trusted domains and bundled configuration', async () => {
+  const rows = await imports();
+  const policy = rows.find(row => row.scope === ARTWORK_POLICY_SCOPE)!;
+  const rules = [
+    { host: 'assets.geckoterminal.com', path: '/{opaque}' },
+    { host: 'coin-images.coingecko.com', path: '/coins/images/{id}/{size}/{file}' },
+    { host: 'static.datapi.jup.ag', path: '/token-icons/{file}' },
+    { host: 'logos.ciphertrade.org', path: '/logos/v1/...' },
+  ];
+  assert.deepEqual(policy, { kind: 'networks', scope: ARTWORK_POLICY_SCOPE, payload: { version: 1, rules } });
+  const legacy = rows.filter(row => row !== policy);
+  validateConfigurationPublication(legacy);
+  assert.deepEqual(configurationFallbacks(rows), configurationFallbacks(legacy));
+  assert.throws(() => validateConfigurationPublication([...rows, policy]), /Duplicate/);
+  for (const subset of [[], rules.slice(2), rules.slice(0, 2)]) {
+    validateNetworkConfigurationPayload(ARTWORK_POLICY_SCOPE, { version: 1, rules: subset });
+  }
+  for (const payload of [
+    null, {}, { version: 2, rules }, { version: 1, rules, enabled: true },
+    ...[
+      null, [rules[0], rules[0]], [...rules, rules[0]], [{ ...rules[1], allowRedirects: true }],
+      [{ host: '*.geckoterminal.com', path: rules[0]!.path }],
+      [{ host: 'static.datapi.jup.ag.evil.invalid', path: rules[2]!.path }],
+      [{ host: rules[2]!.host, path: '/' }], [{ host: rules[1]!.host, path: rules[0]!.path }],
+      [{ host: rules[2]!.host, path: '/token-icons/../{file}' }],
+      [{ host: 'logos.ciphertrade.org.evil.invalid', path: rules[3]!.path }],
+      [{ host: rules[3]!.host, path: '/logos/v1/' }], [{ host: rules[3]!.host, path: '/logos/v1/*' }],
+      [{ host: rules[3]!.host, path: '/logos/v2/...' }], [{ host: rules[3]!.host, path: rules[0]!.path }],
+    ].map(invalid => ({ version: 1, rules: invalid })),
+  ]) assert.throws(() => validateNetworkConfigurationPayload(ARTWORK_POLICY_SCOPE, payload));
+  assert.throws(() => validateConfigurationPublication([...legacy, { ...policy, kind: 'domains' }]));
+});
+
+test('artwork review and renewal retain the signed section; disabling requires an explicit empty policy', async () => {
+  const policy = (await imports()).find(row => row.scope === ARTWORK_POLICY_SCOPE)!;
+  const base = emptyConfigurationFixture();
+  const p = prepared([...base, policy]);
+  const signed = signPublication(p, preparedDigest(p), trust(), roots, keys);
+  const wire = compactPublication(signed);
+  const row = wire.artworkV1![0]!;
+  assert.deepEqual(wire.artworkV1, [signed.records.at(-1)]);
+  assert.equal(wire.records.some(r => r.statement.scope === ARTWORK_POLICY_SCOPE), false);
+  const previous = verifyPrevious(wire, roots, now);
+  const renewed = finalizePublication({ mode: 'renewal', previous, roots, trust: trust(), now: now + 1000 });
+  assert.deepEqual(renewed.records, p.records);
+  const change = (records: Candidate[]) => {
+    const reviewed = { ...prepared(records), baseDigest: previous.contentDigest };
+    return finalizePublication({ mode: 'changes', previous, reviewed, approvedDigest: preparedDigest(reviewed), roots, trust: trust(), now });
+  };
+  assert.throws(() => change(base), /empty rules/);
+  const first = { ...prepared(base), baseDigest: null };
+  assert.throws(() => finalizePublication({ mode: 'changes', previous: null, reviewed: first,
+    approvedDigest: preparedDigest(first), roots, trust: trust(), now }), /empty rules/);
+  const disabled = { ...policy, payload: { version: 1, rules: [] } };
+  assert.deepEqual(change([...base, disabled]).records.at(-1), disabled);
+  for (const artworkV1 of [[], [row, row], [{ ...row, payload: disabled.payload }],
+    [{ ...row, statement: { ...row.statement, sequence: now + 1 } }]]) {
+    assert.throws(() => verifyPrevious({ ...wire, artworkV1 }, roots, now));
+  }
+  assert.throws(() => verifyPrevious({ ...wire, records: [...wire.records, row] }, roots, now), /Misplaced/);
+});
+
 test('every signed network gets both independent family scopes, including authoritative empty records', async () => {
   const records = await imports();
   const chains = records.find(row => row.scope === 'chains')!.payload as PublicNetworkPayload;
-  assert.equal(records.length, Object.keys(chains).length * (NETWORK_CHAIN_SCOPES.length + 1) + 3);
+  assert.equal(records.length, Object.keys(chains).length * (NETWORK_CHAIN_SCOPES.length + 1) + 4);
   const legacy = records.find(row => row.scope === 'token-families:2632500')!;
   const upgraded = records.find(row => row.scope === 'token-families:2632500:v2')!;
   assert.deepEqual(legacy.payload, await readCatalog('token_families.2632500.json'));
@@ -334,7 +396,10 @@ test('missing, duplicate, unsupported-chain or unapproved extra configuration is
 test('malformed curated source files fail preparation rather than becoming empty fallbacks', async () => {
   await temporary(async directory => {
     const options = { curatedDirectory: directory, networks: { '1': network() }, domains: { patterns: [] } };
+    await assert.rejects(importConfigurationSources(options), /artwork-policy.json/);
+    await fs.writeFile(path.join(directory, 'artwork-policy.json'), JSON.stringify({ version: 1, rules: [] }));
     const rows = await importConfigurationSources(options);
+    assert.deepEqual(rows.find(row => row.scope === ARTWORK_POLICY_SCOPE)!.payload, { version: 1, rules: [] });
     assert.deepEqual(rows.find(row => row.scope === 'tokens:1')!.payload, emptyTokens());
     await fs.writeFile(path.join(directory, 'tokens.1.json'), '{invalid');
     await assert.rejects(importConfigurationSources(options), SyntaxError);
@@ -348,6 +413,7 @@ test('malformed curated source files fail preparation rather than becoming empty
 
 test('classification removals also remove bundled and signed curated-list authority', async () => {
   await temporary(async directory => {
+    await fs.writeFile(path.join(directory, 'artwork-policy.json'), JSON.stringify({ version: 1, rules: [] }));
     await fs.writeFile(path.join(directory, 'default_tokens.1.json'), JSON.stringify([{ tokenAddress: address(1), tokenSymbol: 'REMOVED', decimals: 6 }]));
     await fs.writeFile(path.join(directory, 'classification-overrides.json'), JSON.stringify([{ chainId: 1, address: address(1), default: false, verified: false, verification: 'unverified' }]));
     const config = await importConfigurationSources({ curatedDirectory: directory, networks: { '1': network() }, domains: { patterns: [] } });
@@ -411,6 +477,11 @@ test('/chains fits the current catalog and synthetic domains beside implicit net
   const publication = signPublication(p, preparedDigest(p), trust(), roots, keys);
   const chains = publication.records.find(row => row.statement.scope === 'chains')!;
   const domains = publication.records.find(row => row.statement.kind === 'domains')!;
+  const artwork = publication.records.find(row => row.statement.scope === ARTWORK_POLICY_SCOPE)!;
+  const combined = encodeMetadataHeader([evidence(chains), domains, artwork]);
+  assert.ok(combined.length + encodeMetadataHeader(publication.trust).length <= MAX_HEADER_BYTES);
+  const delivered = (decodeMetadataHeader(combined) as SignedRecord[])[2]!;
+  assert.deepEqual(verifier().verify(delivered.payload, evidence(delivered), 'networks', ARTWORK_POLICY_SCOPE, now).payload, artwork.payload);
   const extra = signedRecord('domains', 'domains', domainFixture());
   for (const domain of [domains, extra]) {
     const header = encodeMetadataHeader([evidence(chains), domain]);
@@ -432,12 +503,20 @@ test('configuration publication fails before headers would silently strip the do
   const signed = signPublication(p, preparedDigest(p), trust(), roots, keys);
   const chain = signed.records.find(row => row.statement.scope === 'chains')!;
   const domain = signed.records.find(row => row.statement.kind === 'domains')!;
+  const artwork = signedRecord('networks', ARTWORK_POLICY_SCOPE, { version: 1, rules: [] });
+  const pairBytes = encodeMetadataHeader([evidence(chain), domain]).length;
+  const combinedBytes = encodeMetadataHeader([evidence(chain), domain, artwork]).length;
+  let crowdedWithArtwork: ReturnType<typeof trust> | null = null;
   let crowded: ReturnType<typeof trust> | null = null;
   for (let count = 0; count < 50; count++) {
     const candidate = trust({ ...policy(), revokedDigests: Array.from({ length: count }, (_, i) => metadataDigest({ fixture: i })) });
     const bytes = encodeMetadataHeader(candidate).length;
-    if (bytes <= MAX_HEADER_BYTES - 1024 && bytes + encodeMetadataHeader([evidence(chain), domain]).length > MAX_HEADER_BYTES) { crowded = candidate; break; }
+    if (bytes + pairBytes <= MAX_HEADER_BYTES && bytes + combinedBytes > MAX_HEADER_BYTES) crowdedWithArtwork = candidate;
+    if (bytes <= MAX_HEADER_BYTES - 1024 && bytes + pairBytes > MAX_HEADER_BYTES) { crowded = candidate; break; }
   }
+  assert.ok(crowdedWithArtwork);
+  assertConfigurationHeaderBudget(signed.records, crowdedWithArtwork);
+  assert.throws(() => assertConfigurationHeaderBudget([...signed.records, artwork], crowdedWithArtwork!), /response-header budget/);
   assert.ok(crowded);
   assert.throws(() => signPublication(p, preparedDigest(p), crowded, roots, keys), /response-header budget/);
 });
@@ -476,6 +555,8 @@ test('signed and release configurations preserve all current catalog data', asyn
 
 test('valid catalog changes need no provider, contract, membership or list-content pins', async () => {
   await temporary(async directory => {
+    const artwork = { version: 1, rules: [] };
+    await fs.writeFile(path.join(directory, 'artwork-policy.json'), JSON.stringify(artwork));
     const snapshots = [[2632500, 101, 303], [2632500, 101, 505], [505]];
     for (const [index, chainIds] of snapshots.entries()) {
       const populated = index === 1;
@@ -492,6 +573,7 @@ test('valid catalog changes need no provider, contract, membership or list-conte
         { kind: 'networks', scope: 'chains', payload: networks },
         { kind: 'domains', scope: 'domains', payload: domains },
         { kind: 'networks', scope: 'coti-bridge-routes', payload: routes },
+        { kind: 'networks', scope: ARTWORK_POLICY_SCOPE, payload: artwork },
       ];
       for (const chainId of chainIds) {
         const tokens = {

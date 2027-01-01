@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
 import { SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
   SOLANA_MAINNET, SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS, SOLANA_MAINNET_ASSETS_SCOPE, isSolanaMainnetConfig,
-  solanaTokenScope, isSolanaScope, validateMetadataPayload } from './protocol.ts';
+  ARTWORK_POLICY_SCOPE, solanaTokenScope, isSolanaScope, validateMetadataPayload } from './protocol.ts';
 import { importSolanaSources, preparedDigest, validatePublicationCandidates } from './publisher.ts';
 import { publicationReport } from './publicationReport.ts';
 import { decodePrepared } from './publicationArtifacts.ts';
@@ -142,6 +142,8 @@ test('Devnet market references are optional for old catalogs and restricted to v
 test('local prepare requires an explicit flag and binds Solana rows in the flat snapshot', async t => {
   const { root, options } = await fixture(t);
   await fs.mkdir(path.join(root, 'dapps'));
+  const artwork = { version: 1, rules: [] };
+  await fs.writeFile(path.join(root, 'artwork-policy.json'), JSON.stringify(artwork));
   const config = { ...options, curatedDirectory: root, sequence: 1, issuedAt: 1, expiresAt: 2, domains: { patterns: [] },
     networks: { '1': { name: 'Fixture', nativeSymbol: 'ETH', rpcUrl: 'https://rpc.example.com', isTestnet: false,
       appContracts: { chatGCAddress: null, cipherDataGcAddress: null, memoGcAddress: null } } } };
@@ -152,6 +154,7 @@ test('local prepare requires an explicit flag and binds Solana rows in the flat 
   const snapshot = async () => decodePrepared(JSON.parse(await fs.readFile(path.join(root, 'out.json'), 'utf8')));
   run([]);
   const legacy = await snapshot();
+  assert.deepEqual(legacy.records.find(row => row.scope === ARTWORK_POLICY_SCOPE)?.payload, artwork);
   assert.ok(!legacy.records.some(row => isSolanaScope(row.scope)));
   const result = JSON.parse(run(['--solana-v1']));
   const mixed = await snapshot();

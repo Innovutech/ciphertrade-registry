@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   canonicalMetadata, networkConfigScope, tokenFamilyScope, validateTokenFamiliesPayload, validateTokenCatalogPayload, validateConfigurationPublication,
-  validatePublicNetworkPayload, validateDomainPayload, type TokenCatalogPayload, type CuratedToken,
+  ARTWORK_POLICY_SCOPE, validatePublicNetworkPayload, validateDomainPayload, type TokenCatalogPayload, type CuratedToken,
 } from './protocol.ts';
 import type { Candidate } from './publisher.ts';
 
@@ -71,6 +71,9 @@ export async function importConfigurationSources(options: { curatedDirectory: st
     { kind: 'domains', scope: 'domains', payload: options.domains },
     { kind: 'networks', scope: 'coti-bridge-routes', payload: await readCatalogJson(options.curatedDirectory, 'coti_bridge.routes.json', { version: 1, routes: [] }) },
   ];
+  const artwork = await readCatalogJson(options.curatedDirectory, 'artwork-policy.json', undefined);
+  if (artwork === undefined) throw new Error('Missing artwork-policy.json; use empty rules to disable supplementary artwork');
+  records.push({ kind: 'networks', scope: ARTWORK_POLICY_SCOPE, payload: artwork });
   for (const chainId of chainIds) {
     const families = await readCatalogJson(options.curatedDirectory, `token_families.${chainId}.json`, { version: 1, chainId, families: [] });
     validateTokenFamiliesPayload(families, chainId, true);

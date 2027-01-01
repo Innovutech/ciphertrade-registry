@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
-import { MetadataVerifier, metadataDigest, type TrustPayload } from './protocol.ts';
+import { ARTWORK_POLICY_SCOPE, MetadataVerifier, metadataDigest, type TrustPayload } from './protocol.ts';
 import { emptyConfigurationFixture } from './configurationFixtures.ts';
 import { catalogDigest, finalizePublication, verifyPrevious } from './publicationLifecycle.ts';
 import { artifactJson, encodePrepared, decodePrepared, encodeSignedPart, decodeSignedPart } from './publicationArtifacts.ts';
@@ -71,6 +71,7 @@ test('mixed validity survives isolated role signing, artifacts and the unchanged
 
 test('finite authority caps are per record and use the actual selected key', () => {
   const p = prepared(), authority = policy();
+  p.records.push({ kind: 'networks', scope: ARTWORK_POLICY_SCOPE, payload: { version: 1, rules: [] } });
   authority.keys[0]!.expiresAt = now + 2 * DAY;
   authority.keys[2]!.expiresAt = now + 9 * DAY;
   authority.keys.push({ ...authority.keys[0]!, id: 'unused-longer-token-key', expiresAt: null });
