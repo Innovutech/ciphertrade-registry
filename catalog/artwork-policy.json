@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "rules": [
+    { "host": "assets.geckoterminal.com", "path": "/{opaque}" },
+    { "host": "coin-images.coingecko.com", "path": "/coins/images/{id}/{size}/{file}" },
+    { "host": "static.datapi.jup.ag", "path": "/token-icons/{file}" },
+    { "host": "logos.ciphertrade.org", "path": "/logos/v1/..." }
+  ]
+}

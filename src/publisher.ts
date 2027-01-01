@@ -10,7 +10,7 @@ import {
   canonicalMetadata, metadataDigest, signatureDigest, tokenIdentity, tokenScope, descriptorScope,
   SOLANA_DEVNET, SOLANA_DEVNET_SCOPE, SOLANA_DEVNET_ASSETS, SOLANA_DEVNET_ASSETS_SCOPE,
   SOLANA_MAINNET_SCOPE, SOLANA_MAINNET_ASSETS_SCOPE, object,
-  assertSolanaMainnetSection, isSolanaMainnetConfig,
+  ARTWORK_POLICY_SCOPE, assertArtworkSection, assertSolanaMainnetSection, isSolanaMainnetConfig,
   isSolanaScope, solanaTokenScope, validateMetadataPayload, type SolanaTokenPublication, type Evidence,
   validateConfigurationPublication, MetadataVerifier, encodeMetadataHeader, MAX_HEADER_BYTES, type MetadataKind, type SignedRecord, type SignedTrust, type RootKey, type TokenPublication,
 } from './protocol.ts';
@@ -328,11 +328,13 @@ export function assertConfigurationHeaderBudget(records: readonly SignedRecord[]
         legacy.issuedAt !== row.statement.issuedAt || legacy.expiresAt !== row.statement.expiresAt) throw new Error('Mismatched token family publication');
     }
   }
-  const chains = records.find(row => row.statement.kind === 'networks' && row.statement.scope === 'chains');
+  const chains = networks.get('chains');
   const domains = records.find(row => row.statement.kind === 'domains' && row.statement.scope === 'domains');
-  if (chains && domains && encodeMetadataHeader(trust).length + encodeMetadataHeader([
-    { statement: chains.statement, signature: chains.signature }, domains,
-  ]).length > MAX_HEADER_BYTES) throw new Error('Chains and domains exceed response-header budget');
+  const artwork = networks.get(ARTWORK_POLICY_SCOPE);
+  if (artwork) assertArtworkSection(records, [artwork]);
+  if (chains && domains && trustBytes + encodeMetadataHeader([
+    { statement: chains.statement, signature: chains.signature }, domains, ...(artwork ? [artwork] : []),
+  ]).length > MAX_HEADER_BYTES) throw new Error('Chains and attached configuration exceed response-header budget');
 }
 
 export function signTrust(payload: SignedTrust['payload'], rootId: string, privateKey: string): SignedTrust {
@@ -370,7 +372,10 @@ export function compactPublication(publication: { schema: 1; trust: SignedTrust;
   const documents: Record<string, unknown> = Object.create(null);
   const solanaV1 = publication.records.filter(record => isSolanaScope(record.statement.scope) && !isSolanaMainnetConfig(record.statement.scope));
   const solanaMainnetV1 = publication.records.filter(record => isSolanaMainnetConfig(record.statement.scope));
-  const records = publication.records.filter(record => !isSolanaScope(record.statement.scope)).map(record => {
+  // Deployed readers reject unfamiliar network scopes in the base records.
+  const artworkV1 = publication.records.filter(record => record.statement.scope === ARTWORK_POLICY_SCOPE);
+  const records = publication.records.filter(record => !isSolanaScope(record.statement.scope)
+    && record.statement.scope !== ARTWORK_POLICY_SCOPE).map(record => {
     if (record.statement.kind !== 'descriptor') return record;
     documents[record.statement.digest] = record.payload;
     return { statement: record.statement, signature: record.signature, payloadRef: record.statement.digest };
@@ -378,5 +383,5 @@ export function compactPublication(publication: { schema: 1; trust: SignedTrust;
   assertSolanaPublication(records, solanaV1);
   if (solanaMainnetV1.length) assertSolanaMainnetSection(records, solanaMainnetV1);
   return { schema: 1 as const, trust: publication.trust, documents, records, ...(solanaV1.length ? { solanaV1 } : {}),
-    ...(solanaMainnetV1.length ? { solanaMainnetV1 } : {}) };
+    ...(solanaMainnetV1.length ? { solanaMainnetV1 } : {}), ...(artworkV1.length ? { artworkV1 } : {}) };
 }

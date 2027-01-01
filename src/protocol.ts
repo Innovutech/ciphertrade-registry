@@ -81,7 +81,18 @@ export type DappPublication = {
   domainAliases: string[]; searchAliases: string[]; logoUrl: string | null;
   enabled: boolean; verified: boolean; source: 'ciphertrade' | 'trustwallet'; revision: string;
 };
-export type NetworkConfigurationPayload = PublicNetworkPayload | TokenCatalogPayload | PrivacyBridgesPayload | TokenFamiliesPayload | TrustedNftsPayload | CotiBridgeRoutesPayload | SolanaNetwork | SolanaAssetCatalog;
+export const ARTWORK_POLICY_SCOPE = 'artwork:v1';
+// These are closed path identifiers, not publisher-supplied patterns or URL templates.
+// The v1 identifier covers only the canonical Solana and EVM content-addressed PNG keys.
+export const RESOLVER_ARTWORK_RULE = Object.freeze({ host: 'logos.ciphertrade.org', path: '/logos/v1/...' } as const);
+const ARTWORK_RULES = [
+  { host: 'assets.geckoterminal.com', path: '/{opaque}' },
+  { host: 'coin-images.coingecko.com', path: '/coins/images/{id}/{size}/{file}' },
+  { host: 'static.datapi.jup.ag', path: '/token-icons/{file}' },
+  RESOLVER_ARTWORK_RULE,
+] as const;
+export type ArtworkPolicyPayload = { version: 1; rules: readonly (typeof ARTWORK_RULES)[number][] };
+export type NetworkConfigurationPayload = PublicNetworkPayload | TokenCatalogPayload | PrivacyBridgesPayload | TokenFamiliesPayload | TrustedNftsPayload | CotiBridgeRoutesPayload | SolanaNetwork | SolanaAssetCatalog | ArtworkPolicyPayload;
 
 const DOMAIN = 'CipherTrade public metadata v1\n';
 const DAY = 86400000;
@@ -290,8 +301,20 @@ export function isSolanaMainnetConfig(scope: string): boolean {
   return scope === SOLANA_MAINNET_SCOPE || scope === SOLANA_MAINNET_ASSETS_SCOPE;
 }
 
-export function sameSolanaPublication(a: Statement, b: Statement): boolean {
+export function sameNetworkPublication(a: Statement, b: Statement): boolean {
   return a.keyId === b.keyId && a.sequence === b.sequence && a.issuedAt === b.issuedAt && a.expiresAt === b.expiresAt;
+}
+export const sameSolanaPublication = sameNetworkPublication;
+
+export function assertArtworkSection(records: readonly Evidence[], section: readonly SignedRecord[]): void {
+  const chains = records.find(({ statement }) => statement.kind === 'networks' && statement.scope === 'chains');
+  const row = section[0];
+  if (!chains || section.length !== 1 || !row || row.statement?.kind !== 'networks'
+    || row.statement.scope !== ARTWORK_POLICY_SCOPE || !sameNetworkPublication(chains.statement, row.statement)) {
+    throw new Error('Invalid artwork policy publication');
+  }
+  exact(object(row), ['statement', 'signature', 'payload']);
+  validateArtworkPolicy(row.payload);
 }
 
 // Keep the new pair out of solanaV1: its deployed readers reject unknown scopes.
@@ -534,6 +557,7 @@ export function tokenIdentity(value: unknown): TokenIdentity {
 export function validateMetadataPayload(kind: MetadataKind, scope: string, payload: unknown): void {
   const row = object(payload);
   if (!KINDS.includes(kind)) throw new Error('Unsupported publication kind');
+  if (scope === ARTWORK_POLICY_SCOPE && kind !== 'networks') throw new Error('Invalid artwork policy kind');
   if (isSolanaScope(scope)) {
     if (kind === 'token') return validateSolanaToken(scope, row);
     if (kind !== 'networks' || (scope !== SOLANA_DEVNET_SCOPE && scope !== SOLANA_DEVNET_ASSETS_SCOPE
@@ -745,7 +769,22 @@ export function validateDomainPayload(input: unknown): asserts input is DomainPa
     unique(seen, pattern);
   }
 }
+function validateArtworkPolicy(input: unknown): asserts input is ArtworkPolicyPayload {
+  const row = object(input);
+  exact(row, ['version', 'rules']);
+  if (row.version !== 1) throw new Error('Unsupported artwork policy version');
+  list(row.rules, ARTWORK_RULES.length);
+  const seen = new Set<string>();
+  for (const entry of row.rules) {
+    const rule = object(entry);
+    exact(rule, ['host', 'path']);
+    const approved = ARTWORK_RULES.find(item => item.host === rule.host && item.path === rule.path);
+    if (!approved) throw new Error('Invalid artwork policy rule');
+    unique(seen, approved.host);
+  }
+}
 export function validateNetworkConfigurationPayload(scope: string, input: unknown): asserts input is NetworkConfigurationPayload {
+  if (scope === ARTWORK_POLICY_SCOPE) return validateArtworkPolicy(input);
   if (scope === SOLANA_MAINNET_SCOPE) return validateMainnetNetwork(input);
   if (scope === SOLANA_MAINNET_ASSETS_SCOPE) return validateSolanaCatalog(input, 'mainnet');
   if (scope === SOLANA_DEVNET_ASSETS_SCOPE) return validateSolanaCatalog(input, 'devnet');
@@ -787,6 +826,8 @@ export function validateConfigurationPublication(records: readonly { kind: Metad
   if (!chains || !configuration.has('domains:domains') || !configuration.has('networks:coti-bridge-routes')) throw new Error('Incomplete configuration publication');
   validatePublicNetworkPayload(chains);
   const required = new Set(['networks:chains', 'domains:domains', 'networks:coti-bridge-routes']);
+  const artwork = 'networks:' + ARTWORK_POLICY_SCOPE;
+  if (configuration.has(artwork)) required.add(artwork);
   const devnet = 'networks:' + SOLANA_DEVNET_SCOPE;
   if (configuration.has(devnet)) required.add(devnet);
   const devnetAssets = 'networks:' + SOLANA_DEVNET_ASSETS_SCOPE;
