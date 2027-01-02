@@ -187,10 +187,6 @@
     "cgChainId": "avalanche",
     "cgTerminalChainId": "avalanche",
     "feeModel": "eip1559",
-    "privacy": {
-      "supportsPrivacy": true,
-      "privacyRealm": "pod-testnet"
-    },
     "displayOrder": 10,
     "appContracts": {
       "chatGCAddress": null,
@@ -261,9 +257,7 @@
     "feeModel": "coti",
     "privacy": {
       "supportsPrivacy": true,
-      "privacyRealm": "coti-testnet",
-      "podInboxAddress": "0x3b8B70819f27e0438cBcE7f31894f799da52648F",
-      "podMotherAddress": "0xaEb2271959031B65CbA63302CfF5D970B49d4A7b"
+      "privacyRealm": "coti-testnet"
     },
     "supportsPrivacy": true,
     "displayOrder": 8,

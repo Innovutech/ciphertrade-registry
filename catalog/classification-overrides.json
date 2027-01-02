@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "chainId": 43113,
+    "address": "0x74d47cd68203066c97ba99787fe1e0c68ce42b04",
+    "default": false,
+    "verified": false,
+    "verification": "unverified"
+  },
+  {
+    "chainId": 43113,
+    "address": "0x21576d8cce47d044c5815bd59eca1f6da94c65a5",
+    "default": false,
+    "verified": false,
+    "verification": "unverified"
+  }
+]
