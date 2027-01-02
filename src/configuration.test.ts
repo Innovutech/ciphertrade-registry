@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
 import {
   ARTWORK_POLICY_SCOPE, KINDS, MAX_HEADER_BYTES, NETWORK_CHAIN_SCOPES, MetadataVerifier, canonicalMetadata, decodeMetadataHeader,
-  encodeMetadataHeader, metadataDigest, networkConfigScope, signatureDigest, validateConfigurationPublication,
+  encodeMetadataHeader, metadataDigest, networkConfigScope, signatureDigest, tokenScope, validateConfigurationPublication,
   validateCotiBridgeRoutesPayload, validateDomainPayload, validateNetworkConfigurationPayload,
   validatePrivacyBridgesPayload, validatePublicNetworkPayload, validateTokenCatalogPayload,
   validateTokenFamiliesPayload, validateTrustedNftsPayload, type CotiBridgeRoute, type DomainPayload,
@@ -193,7 +193,26 @@ test('curated token fields, decimals, duplicates and references reject malformed
   assert.throws(() => validateTokenCatalogPayload({ ...emptyTokens(), spender: address(1) }), /format/);
 });
 
-test('privacy bridge catalogs validate recipients, native/PoD identities and duplicates', () => {
+test('Fuji retires both PoD pairs and classifications without retiring native COTI', async () => {
+  const rows = await imports();
+  const chains = rows.find(row => row.scope === 'chains')!.payload as PublicNetworkPayload;
+  assert.equal(chains['43113'].nativeSymbol, 'AVAX');
+  assert.equal(chains['43113'].privacy, undefined);
+  assert.deepEqual(chains['7082400'].privacy, { supportsPrivacy: true, privacyRealm: 'coti-testnet' });
+  assert.equal(chains['2632500'].privacy?.privacyRealm, 'coti-mainnet');
+  const files = configurationFallbacks(rows);
+  assert.deepEqual(files.get('privacy_bridges.43113.json'), []);
+  const defaults = files.get('default_tokens.43113.json') as TokenCatalogPayload['defaults'];
+  assert.ok(defaults.some(token => token.tokenSymbol === 'USDC'));
+  assert.ok(defaults.every(token => !token.private));
+  const tokens = await importTokenSources({ curatedDirectory: catalog, chains, revisions: { curated: 'a'.repeat(40) } });
+  for (const address of ['0x74d47cd68203066c97ba99787fe1e0c68ce42b04', '0x21576d8cce47d044c5815bd59eca1f6da94c65a5']) {
+    const retired = tokens.find(row => row.kind === 'classification' && row.scope === tokenScope(43113, address));
+    assert.deepEqual(retired?.payload, { chainId: 43113, address, default: false, verified: false, verification: 'unverified' });
+  }
+});
+
+test('historical privacy bridge catalogs validate recipients, native/PoD identities and duplicates', () => {
   const bridge = { bridgeAddress: address(1), bridgeType: 'native', publicTokenAddress: null, privateTokenAddress: address(2), default: true, verified: true, sortOrder: 1 };
   validatePrivacyBridgesPayload({ chainId: 1, bridges: [bridge] }, 1);
   validatePrivacyBridgesPayload({ chainId: 1, bridges: [{ ...bridge, bridgeType: 'pod-native', publicTokenAddress: address(3), factoryAddress: address(4) }] }, 1);

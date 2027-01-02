@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   canonicalMetadata, networkConfigScope, tokenFamilyScope, validateTokenFamiliesPayload, validateTokenCatalogPayload, validateConfigurationPublication,
-  ARTWORK_POLICY_SCOPE, validatePublicNetworkPayload, validateDomainPayload, type TokenCatalogPayload, type CuratedToken,
+  ARTWORK_POLICY_SCOPE, validatePublicNetworkPayload, validateDomainPayload, type TokenCatalogPayload, type CuratedToken, type PrivacyBridgesPayload,
 } from './protocol.ts';
 import type { Candidate } from './publisher.ts';
 
@@ -61,6 +61,11 @@ export async function importConfigurationSources(options: { curatedDirectory: st
   validatePublicNetworkPayload(options.networks);
   for (const chain of Object.values(options.networks)) {
     if (typeof chain.isTestnet !== 'boolean') throw new Error('Curated networks require explicit isTestnet classification');
+    // Historical records remain verifiable, but v1 must not return in a new catalog.
+    if (chain.privacy && (chain.privacy.privacyRealm?.startsWith('pod-')
+      || chain.privacy.podInboxAddress != null || chain.privacy.podMotherAddress != null)) {
+      throw new Error('Retired PoD deployment in network catalog');
+    }
     if (Object.hasOwn(chain, 'swapRoutes') || Object.hasOwn(chain, 'supportsSwap')) throw new Error('Runtime swap routing belongs to the API, not the publication');
   }
   validateDomainPayload(options.domains);
@@ -88,6 +93,12 @@ export async function importConfigurationSources(options: { curatedDirectory: st
     );
   }
   validateConfigurationPublication(records);
+  for (const row of records) {
+    if (row.scope.startsWith('privacy-bridges:')
+      && (row.payload as PrivacyBridgesPayload).bridges.some(bridge => bridge.bridgeType.startsWith('pod-'))) {
+      throw new Error('Retired PoD bridge in network catalog');
+    }
+  }
   for (const row of records) canonicalMetadata(row.payload);
   return records;
 }
